@@ -55,8 +55,8 @@
     "homebridge": "^1.8.0 || ^2.0.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.7",
-    "homebridge": "^2.5.0",
+    "@types/node": "^26.6.11",
+    "homebridge": "^2.5.1",
     "typescript": "^7.0.2"
   }
 }
