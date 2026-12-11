@@ -57,6 +57,7 @@ export class SubaruPythonBridge {
   public readonly runtimeDir: string;
   public readonly venvPythonPath: string;
   public readonly stateFilePath: string;
+  public readonly twoFactorSessionFilePath: string;
   private readonly bridgeScriptPath: string;
   private readonly bootstrapScriptPath: string;
   private readonly customEnv?: NodeJS.ProcessEnv;
@@ -76,6 +77,7 @@ export class SubaruPythonBridge {
       options?.bridgeScriptPath ?? path.join(this.pluginRoot, 'python', 'subaru_bridge.py');
     this.bootstrapScriptPath = path.join(this.pluginRoot, 'scripts', 'bootstrap-python.mjs');
     this.stateFilePath = path.join(this.subaruStorageDir, 'subarulink.cfg');
+    this.twoFactorSessionFilePath = path.join(this.subaruStorageDir, '2fa-session.json');
     this.customEnv = options?.env;
   }
 
@@ -133,6 +135,7 @@ export class SubaruPythonBridge {
       two_factor_contact_method: this.config.twoFactorContactMethod ?? '',
       two_factor_code: this.config.twoFactorCode ?? '',
       state_file: this.stateFilePath,
+      two_factor_session_file: this.twoFactorSessionFilePath,
     };
   }
 
@@ -205,6 +208,21 @@ export class SubaruPythonBridge {
     }
   }
 
+  private formatContactMethods(methods: unknown): string {
+    if (!methods || typeof methods !== 'object' || Array.isArray(methods)) {
+      return '(none)';
+    }
+    const entries: string[] = [];
+    for (const [key, rawVal] of Object.entries(methods as Record<string, unknown>)) {
+      const val = rawVal === null || rawVal === undefined ? '' : String(rawVal).trim();
+      if (!val) {
+        continue;
+      }
+      entries.push(`${key} ("${val}")`);
+    }
+    return entries.length ? entries.join(', ') : '(none)';
+  }
+
   private async ensureInitialized(isInitialStart: boolean): Promise<boolean> {
     if (this.initialized && this.proc && this.proc.stdin.writable) {
       return true;
@@ -224,20 +242,44 @@ export class SubaruPythonBridge {
 
       if (initResult.status === '2fa_required') {
         this.log.warn(
-          `MySubaru 2FA is required for Device ID ${initParams.device_id}. Available contact methods: ${JSON.stringify(initResult.contact_methods)}. Enter one under "2FA Contact Method" in plugin settings and restart Homebridge.`,
+          `MySubaru 2FA is required for Device ID ${initParams.device_id}. Available contact methods: ${this.formatContactMethods(initResult.contact_methods)}. Enter a key (e.g. "userName" or "phone"), an alias ("email" or "sms"), or the matching email/phone under "2FA Contact Method" in plugin settings and restart Homebridge.`,
+        );
+        return false;
+      }
+
+      if (
+        initResult.status === '2fa_request_failed' ||
+        (initResult.status === '2fa_code_sent' && initResult.request_success === false)
+      ) {
+        this.log.error(
+          `${initResult.message || 'Failed to request MySubaru 2FA verification code.'} Available contact methods: ${this.formatContactMethods(initResult.contact_methods)}. Enter a key (e.g. "userName" or "phone"), an alias ("email" or "sms"), or the matching email/phone under "2FA Contact Method" in plugin settings and restart Homebridge.`,
         );
         return false;
       }
 
       if (initResult.status === '2fa_code_sent') {
+        const dest =
+          typeof initResult.requested_destination === 'string' &&
+          initResult.requested_destination.trim()
+            ? ` (${initResult.requested_destination.trim()})`
+            : '';
         this.log.warn(
-          `MySubaru 2FA verification code sent via "${initResult.requested_method}". Enter the 6-digit code in plugin settings and restart Homebridge.`,
+          `MySubaru 2FA verification code sent via "${initResult.requested_method}"${dest}. Enter the 6-digit code under "2FA 6-Digit Verification Code" in plugin settings and restart Homebridge promptly.`,
         );
+        if (initResult.session_persisted === false) {
+          this.log.warn(
+            'Temporary 2FA session cookies could not be persisted to Homebridge storage; verification after restart will fall back to a fresh login (or run scripts/interactive-auth.mjs if MySubaru rejects the code).',
+          );
+        }
         return false;
       }
 
       if (initResult.status === '2fa_failed') {
-        this.log.error(initResult.message || '2FA verification failed.');
+        const methodsText = this.formatContactMethods(initResult.contact_methods);
+        const suffix = methodsText !== '(none)' ? ` Available contact methods: ${methodsText}.` : '';
+        this.log.error(
+          `${initResult.message || '2FA verification failed.'}${suffix} Fix any typo in "2FA 6-Digit Verification Code" and restart, or clear it to request a new code.`,
+        );
         return false;
       }
 
@@ -251,6 +293,16 @@ export class SubaruPythonBridge {
         this.log.info(
           `Connected to MySubaru API (subarulink v${initResult.version}, Device ID: ${initParams.device_id})`,
         );
+        if (
+          Boolean(
+            String(this.config.twoFactorCode ?? '').trim() ||
+              String(this.config.twoFactorContactMethod ?? '').trim(),
+          )
+        ) {
+          this.log.info(
+            'MySubaru device is registered; you can now clear the temporary 2FA fields in plugin settings.',
+          );
+        }
       } else {
         this.log.debug(
           `Re-initialized MySubaru API session after bridge restart (subarulink v${initResult.version}).`,

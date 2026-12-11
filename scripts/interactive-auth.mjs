@@ -167,15 +167,21 @@ async function main() {
       console.log('\nDevice is not yet registered with MySubaru. 2FA verification is required.');
       console.log('Available contact methods:', JSON.stringify(initRes.contact_methods, null, 2));
       const methodKey = await ask(
-        'Enter the contact method key from above (e.g., userName or phone): ',
+        'Enter a contact method key (e.g., userName or phone), alias (email or sms), or matching email/phone from above: ',
       );
-      await callRpc('request_2fa', { contact_method: methodKey });
-      console.log('Verification code sent! Check your email or SMS.');
+      const reqRes = await callRpc('request_2fa', { contact_method: methodKey });
+      if (!reqRes?.success) {
+        throw new Error(
+          `${reqRes?.message || `Failed to request 2FA code for "${methodKey}".`} Available contact methods: ${JSON.stringify(reqRes?.contact_methods ?? initRes.contact_methods)}`,
+        );
+      }
+      const dest = reqRes.destination ? ` (${reqRes.destination})` : '';
+      console.log(`Verification code sent via "${reqRes.contact_method}"${dest}! Check your email or SMS.`);
       const code = await ask('Enter the 6-digit verification code: ');
       const verifyRes = await callRpc('submit_2fa', { code });
       console.log('2FA Verification result:', verifyRes);
       if (!verifyRes.success) {
-        throw new Error('2FA verification failed.');
+        throw new Error(verifyRes.message || '2FA verification failed.');
       }
     } else if (initRes.status !== 'connected') {
       throw new Error(initRes.message || `Unexpected connection status: ${initRes.status}`);
