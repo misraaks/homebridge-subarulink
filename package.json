@@ -1,7 +1,7 @@
 {
   "name": "homebridge-subarulink",
   "displayName": "Homebridge SubaruLink",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Self-contained Homebridge plugin for MySubaru Connected Services (Starlink) powered by G-Two/subarulink",
   "author": {
     "name": "misraaks",
@@ -40,7 +40,8 @@
     "bootstrap": "node scripts/bootstrap-python.mjs --runtime-dir ./.runtime",
     "watch": "tsc --watch",
     "auth": "node scripts/interactive-auth.mjs",
-    "test": "node scripts/smoke-test.mjs"
+    "test": "node scripts/smoke-test.mjs",
+    "test:2fa-live": "node scripts/test-2fa-live.mjs"
   },
   "files": [
     "dist",

@@ -66,9 +66,9 @@ MySubaru requires 2FA once per `deviceId` to authorize a new device on your acco
 ### Method A: Directly in the Homebridge UI (No Terminal Needed)
 
 1. Configure your **Username**, **Password**, and **PIN** in the plugin settings and restart Homebridge.
-2. Check the **Homebridge Logs**—SubaruLink will list the available 2FA contact method keys on your account (typically `userName` for email or `phone` for SMS).
-3. Open **Plugin Settings → Device Identity & Two-Factor Authentication (2FA)**, enter your chosen key (e.g., `userName`) in **2FA Contact Method**, save, and restart Homebridge to send the 6-digit verification code.
-4. Paste the 6-digit code you received into **2FA 6-Digit Verification Code**, save, and restart Homebridge.
+2. Check the **Homebridge Logs**—SubaruLink will list the available 2FA contact methods on your account (typically `userName` for email and/or `phone` for SMS).
+3. Open **Plugin Settings → Device Identity & Two-Factor Authentication (2FA)**, enter a key (`userName` or `phone`), an alias (`email` or `sms`), or the matching email address / phone number in **2FA Contact Method**, save, and restart Homebridge to send the 6-digit verification code (the pending verification session is saved temporarily across the restart).
+4. Paste the 6-digit code you received into **2FA 6-Digit Verification Code**, save, and restart Homebridge promptly while the verification session is active.
 5. Once connected, clear both temporary 2FA fields in settings and save. Your authorized `deviceId` is persisted automatically in `<homebridge-storage-path>/subarulink/subarulink.cfg`.
 
 ### Method B: Migrating an Existing `subarulink.cfg` (Skip 2FA)

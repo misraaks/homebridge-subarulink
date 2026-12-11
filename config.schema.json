@@ -142,12 +142,13 @@
       "twoFactorContactMethod": {
         "title": "2FA Contact Method (Only for Initial Registration)",
         "type": "string",
-        "description": "Leave blank during normal use. If logs show 2FA is required and list available contact keys (e.g. 'userName' or 'phone'), enter the key here and restart to receive a 6-digit code."
+        "placeholder": "userName",
+        "description": "Leave blank during normal use. If logs indicate 2FA is required, enter 'userName' or 'email' (for email), 'phone' or 'sms' (for SMS), or the matching email address / phone number shown in the Homebridge logs, then save and restart to request a 6-digit code."
       },
       "twoFactorCode": {
         "title": "2FA 6-Digit Verification Code (Only for Initial Registration)",
         "type": "string",
-        "description": "Once you receive the 6-digit SMS/Email code, paste it here and restart Homebridge. Clear this field after registration succeeds."
+        "description": "Once you receive the 6-digit SMS/Email code, paste it here and restart Homebridge promptly (within a few minutes while the verification session is still active). Clear both temporary 2FA fields after registration succeeds."
       }
     }
   },

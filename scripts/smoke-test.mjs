@@ -74,6 +74,13 @@ info = {
     "init_params": list(inspect.signature(Controller.__init__).parameters.keys()),
     "unlock_params": list(inspect.signature(Controller.unlock).parameters.keys()),
     "remote_start_params": list(inspect.signature(Controller.remote_start).parameters.keys()),
+    "request_auth_code_callable": callable(getattr(Controller, "request_auth_code", None)),
+    "request_auth_code_params": list(inspect.signature(Controller.request_auth_code).parameters.keys()),
+    "submit_auth_code_callable": callable(getattr(Controller, "submit_auth_code", None)),
+    "submit_auth_code_params": list(inspect.signature(Controller.submit_auth_code).parameters.keys()),
+    "has_device_registered": hasattr(Controller, "device_registered"),
+    "has_contact_methods": hasattr(Controller, "contact_methods"),
+    "api_server_keys": None,
     "vehicle_info_keys": list(controller.VehicleInfo.__annotations__.keys()),
     "vehicle_status_const": sc.VEHICLE_STATUS,
     "doors": {
@@ -90,6 +97,12 @@ info = {
         "tailgate": sc.TAILGATE_DOOR,
     },
 }
+try:
+    from subarulink._subaru_api.const import API_SERVER as _API_SERVER
+    if isinstance(_API_SERVER, dict):
+        info["api_server_keys"] = sorted(str(k) for k in _API_SERVER.keys())
+except Exception:
+    pass
 print(json.dumps(info))
 `,
     ],
@@ -115,11 +128,256 @@ print(json.dumps(info))
   ]);
   assert.deepEqual(audit.unlock_params, ['self', 'vin', 'door']);
   assert.deepEqual(audit.remote_start_params, ['self', 'vin', 'preset_name']);
+  assert.equal(audit.request_auth_code_callable, true);
+  assert.ok(audit.request_auth_code_params.includes('contact_method'));
+  assert.equal(audit.submit_auth_code_callable, true);
+  assert.ok(audit.submit_auth_code_params.includes('code'));
+  assert.equal(audit.has_device_registered, true);
+  assert.equal(audit.has_contact_methods, true);
+  if (audit.api_server_keys !== null) {
+    assert.ok(audit.api_server_keys.includes('USA'), 'Expected USA in API_SERVER');
+    assert.ok(audit.api_server_keys.includes('CAN'), 'Expected CAN in API_SERVER');
+  }
   assert.equal(audit.vehicle_status_const, 'vehicle_status');
   assert.ok(audit.vehicle_info_keys.includes('vehicle_status'));
   console.log(
     `   ✓ Verified Python ${audit.python_version.join('.')} + subarulink v${audit.subarulink_version} API signatures & constants`,
   );
+}
+
+async function testBridgeHelpersUnit() {
+  console.log('1b. Testing Python bridge contact-method resolution and 2FA session cookie helpers...');
+  assert.ok(fs.existsSync(VENV_PYTHON), `Missing venv python at ${VENV_PYTHON}`);
+
+  const pyScript = `
+import asyncio
+from http.cookies import SimpleCookie
+import importlib.util
+import json
+import os
+import stat
+import tempfile
+import time
+import aiohttp
+from yarl import URL
+
+spec = importlib.util.spec_from_file_location("subaru_bridge_mod", ${JSON.stringify(BRIDGE_SCRIPT)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# 1. _default_api_host() unconditional checks
+assert mod._default_api_host("USA") == "mobileapi.prod.subarucs.com"
+assert mod._default_api_host("CAN") == "mobileapi.ca.prod.subarucs.com"
+assert mod._default_api_host("ZZZ") == "mobileapi.prod.subarucs.com"
+
+# 2. _resolve_contact_method() checks
+daemon = mod.SubaruBridgeDaemon()
+
+unmasked = {"userName": "driver@example.com", "phone": "555-555-1234"}
+assert daemon._resolve_contact_method("userName", unmasked) == "userName"
+assert daemon._resolve_contact_method("username", unmasked) == "userName"
+assert daemon._resolve_contact_method("PHONE", unmasked) == "phone"
+assert daemon._resolve_contact_method("driver@example.com", unmasked) == "userName"
+assert daemon._resolve_contact_method("DRIVER@EXAMPLE.COM", unmasked) == "userName"
+assert daemon._resolve_contact_method("555-555-1234", unmasked) == "phone"
+assert daemon._resolve_contact_method("+1 (555) 555-1234", unmasked) == "phone"
+assert daemon._resolve_contact_method("15555551234", unmasked) == "phone"
+assert daemon._resolve_contact_method("email", unmasked) == "userName"
+assert daemon._resolve_contact_method("e-mail", unmasked) == "userName"
+assert daemon._resolve_contact_method("sms", unmasked) == "phone"
+assert daemon._resolve_contact_method("text", unmasked) == "phone"
+
+masked = {"userName": "u***@example.com", "phone": "***-***-1234"}
+assert daemon._resolve_contact_method("user@example.com", masked) == "userName"
+assert daemon._resolve_contact_method("+1 (555) 555-1234", masked) == "phone"
+assert daemon._resolve_contact_method("555-555-1234", {"phone": "1-***-***-1234"}) == "phone"
+assert daemon._resolve_contact_method("5555551234", {"phone": "XXX-XXX-1234"}) == "phone"
+
+# Ordered alias priority: canonical userName/phone beat generic substring keys
+priority_methods = {
+    "altEmail": "alt@example.com",
+    "userName": "primary@example.com",
+    "mobileBackup": "555-000-0000",
+    "phone": "555-555-1234",
+}
+assert daemon._resolve_contact_method("email", priority_methods) == "userName"
+assert daemon._resolve_contact_method("sms", priority_methods) == "phone"
+
+# None/blank values must not match aliases, keys, or "none"
+with_none = {"userName": "u***@example.com", "phone": None, "blank": "   "}
+assert daemon._resolve_contact_method("sms", with_none) is None
+assert daemon._resolve_contact_method("phone", with_none) is None
+assert daemon._resolve_contact_method("none", with_none) is None
+assert daemon._resolve_contact_method("", with_none) is None
+assert daemon._resolve_contact_method("other@different.org", masked) is None
+assert daemon._resolve_contact_method("555-555-9999", masked) is None
+assert daemon._resolve_contact_method("user@example.com", {"userName": "*@*"}) is None
+
+# Ambiguous multi-matches must return None
+assert daemon._resolve_contact_method("555-555-1234", {"phone1": "***-***-1234", "phone2": "XXX-XXX-1234"}) is None
+assert daemon._resolve_contact_method("user@example.com", {"email1": "u***@example.com", "email2": "us***@example.com"}) is None
+
+# 3. _save_pending_2fa_session() and _load_pending_2fa_session() with real aiohttp.ClientSession
+async def run_cookie_tests():
+    with tempfile.TemporaryDirectory(prefix="hb-subaru-cookie-test-") as td:
+        session_file = os.path.join(td, "2fa-session.json")
+
+        # 3a. Host-only cookie + unquoted wire encoding preservation + domain-scoped cookie round-trip
+        async with aiohttp.ClientSession() as s1:
+            d1 = mod.SubaruBridgeDaemon()
+            d1.session = s1
+            sc_host = SimpleCookie()
+            sc_host.load("JSESSIONID=0000abc:node1=xyz; Path=/; Secure; HttpOnly")
+            s1.cookie_jar.update_cookies(
+                sc_host,
+                response_url=URL("https://mobileapi.prod.subarucs.com/g2v33/login.json"),
+            )
+            sc_domain = SimpleCookie()
+            sc_domain.load("SUBARU_WAF=waf_token_99; Domain=.subarucs.com; Path=/; Secure")
+            s1.cookie_jar.update_cookies(
+                sc_domain,
+                response_url=URL("https://mobileapi.prod.subarucs.com/g2v33/login.json"),
+            )
+            saved = d1._save_pending_2fa_session(
+                session_file,
+                "Driver@Example.com",
+                "USA",
+                1719482051,
+                {"userName": "u***@example.com", "phone": None},
+            )
+            assert saved is True
+            assert os.path.exists(session_file)
+            assert stat.S_IMODE(os.stat(session_file).st_mode) == 0o600
+            with open(session_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            assert data["version"] == 1
+            assert data["contact_methods"] == {"userName": "u***@example.com"}
+            by_name = {c["name"]: c for c in data["cookies"]}
+            assert by_name["JSESSIONID"]["host_only"] is True
+            assert by_name["JSESSIONID"]["coded_value"] == "0000abc:node1=xyz"
+            assert by_name["SUBARU_WAF"]["host_only"] is False
+
+        async with aiohttp.ClientSession() as s2:
+            d2 = mod.SubaruBridgeDaemon()
+            d2.session = s2
+            meta = d2._load_pending_2fa_session(session_file, "driver@example.com", "usa", 1719482051)
+            assert meta == {"contact_methods": {"userName": "u***@example.com"}}
+
+            ok_url = URL("https://mobileapi.prod.subarucs.com/g2v33/twoStepAuthVerify.json")
+            sub_url = URL("https://sub.mobileapi.prod.subarucs.com/g2v33/twoStepAuthVerify.json")
+            other_url = URL("https://example.com/g2v33/twoStepAuthVerify.json")
+
+            stored_s2 = {c.key: c for c in s2.cookie_jar}
+            assert stored_s2["JSESSIONID"].coded_value == "0000abc:node1=xyz"
+
+            ok_cookies = s2.cookie_jar.filter_cookies(ok_url)
+            assert "JSESSIONID" in ok_cookies
+            assert ok_cookies["JSESSIONID"].value == "0000abc:node1=xyz"
+            assert "SUBARU_WAF" in ok_cookies
+            assert ok_cookies["SUBARU_WAF"].value == "waf_token_99"
+
+            sub_cookies = s2.cookie_jar.filter_cookies(sub_url)
+            assert "JSESSIONID" not in sub_cookies, "Host-only JSESSIONID must not leak to subdomains"
+            assert "SUBARU_WAF" in sub_cookies, "Domain-scoped cookie must match subdomains"
+
+            other_cookies = s2.cookie_jar.filter_cookies(other_url)
+            assert "JSESSIONID" not in other_cookies
+            assert "SUBARU_WAF" not in other_cookies
+
+        # 3b. CAN default host fallback when cookie has empty domain in JSON
+        can_file = os.path.join(td, "2fa-can.json")
+        with open(can_file, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "version": 1,
+                    "username": "can@example.com",
+                    "country": "CAN",
+                    "device_id": 1719482052,
+                    "created_at": time.time(),
+                    "expires_at": time.time() + 600,
+                    "contact_methods": {"userName": "c***@example.com"},
+                    "cookies": [
+                        {
+                            "name": "JSESSIONID",
+                            "value": "CAN_TOKEN",
+                            "coded_value": "CAN_TOKEN",
+                            "domain": "",
+                            "host_only": True,
+                            "path": "/",
+                            "expires": "",
+                            "max_age": "",
+                            "secure": True,
+                            "httponly": True,
+                            "samesite": "",
+                        }
+                    ],
+                },
+                f,
+            )
+        async with aiohttp.ClientSession() as s_can:
+            d_can = mod.SubaruBridgeDaemon()
+            d_can.session = s_can
+            assert d_can._load_pending_2fa_session(can_file, "can@example.com", "CAN", 1719482052) is not None
+            can_cookies = s_can.cookie_jar.filter_cookies(
+                URL("https://mobileapi.ca.prod.subarucs.com/g2v33/twoStepAuthVerify.json")
+            )
+            assert "JSESSIONID" in can_cookies and can_cookies["JSESSIONID"].value == "CAN_TOKEN"
+            usa_cookies = s_can.cookie_jar.filter_cookies(
+                URL("https://mobileapi.prod.subarucs.com/g2v33/twoStepAuthVerify.json")
+            )
+            assert "JSESSIONID" not in usa_cookies
+
+        # 3c. Expired, mismatched, corrupt, non-dict, and partial bad 2nd cookie -> None, empty jar, file deleted
+        invalid_cases = [
+            # expired
+            json.dumps({
+                "version": 1, "username": "u@e.com", "country": "USA", "device_id": 100,
+                "created_at": time.time() - 3600, "expires_at": time.time() - 10,
+                "contact_methods": {}, "cookies": [{"name": "JSESSIONID", "value": "X", "domain": "mobileapi.prod.subarucs.com", "host_only": True, "path": "/"}],
+            }),
+            # mismatched identity
+            json.dumps({
+                "version": 1, "username": "other@e.com", "country": "USA", "device_id": 100,
+                "created_at": time.time(), "expires_at": time.time() + 600,
+                "contact_methods": {}, "cookies": [{"name": "JSESSIONID", "value": "X", "domain": "mobileapi.prod.subarucs.com", "host_only": True, "path": "/"}],
+            }),
+            # corrupt JSON
+            "{not valid json",
+            # non-dict cookie entry
+            json.dumps({
+                "version": 1, "username": "u@e.com", "country": "USA", "device_id": 100,
+                "created_at": time.time(), "expires_at": time.time() + 600,
+                "contact_methods": {}, "cookies": ["bad"],
+            }),
+            # partial bad 2nd cookie (must abort cleanly without polluting cookie_jar)
+            json.dumps({
+                "version": 1, "username": "u@e.com", "country": "USA", "device_id": 100,
+                "created_at": time.time(), "expires_at": time.time() + 600,
+                "contact_methods": {}, "cookies": [
+                    {"name": "JSESSIONID", "value": "GOOD", "domain": "mobileapi.prod.subarucs.com", "host_only": True, "path": "/"},
+                    {"name": "BAD", "value": "X", "domain": "bad host/evil", "host_only": True, "path": "/"},
+                ],
+            }),
+        ]
+        for idx, raw_content in enumerate(invalid_cases):
+            bad_file = os.path.join(td, f"bad-{idx}.json")
+            with open(bad_file, "w", encoding="utf-8") as f:
+                f.write(raw_content)
+            async with aiohttp.ClientSession() as s_bad:
+                d_bad = mod.SubaruBridgeDaemon()
+                d_bad.session = s_bad
+                res = d_bad._load_pending_2fa_session(bad_file, "u@e.com", "USA", 100)
+                assert res is None, f"Expected None for invalid case {idx}"
+                assert len(s_bad.cookie_jar) == 0, f"Expected empty cookie_jar for invalid case {idx}"
+                assert not os.path.exists(bad_file), f"Expected file deleted for invalid case {idx}"
+
+asyncio.run(run_cookie_tests())
+print("OK")
+`;
+
+  const out = execFileSync(VENV_PYTHON, ['-c', pyScript], { encoding: 'utf8' }).trim();
+  assert.equal(out, 'OK');
+  console.log('   ✓ Contact-method resolution and 2FA session cookie helpers passed');
 }
 
 async function testRawJsonRpcFramingAndErrors() {
@@ -192,6 +450,7 @@ import json
 import os
 import subarulink
 import subarulink.const as sc
+from yarl import URL
 
 LOG_FILE = ${JSON.stringify(stateLogPath)}
 
@@ -206,30 +465,71 @@ def _record(event):
 
 class MockController:
     def __init__(self, websession, username, password, device_id, pin, device_name, country="USA", update_interval=7200, fetch_interval=300):
+        self._websession = websession
+        self._username = username
+        self._country = country
         self._pin = pin
         self._pin_invalid = False
         self._expired_simulated = False
-        self.device_registered = (username != "needs2fa@example.com")
-        self.contact_methods = {"userName": "u***@example.com", "phone": "***-***-1234"}
+        self._connect_called = False
+        self._vehicles_loaded = False
+        self.device_registered = username not in ("needs2fa@example.com", "fail2fareq@example.com")
+        self.contact_methods = {
+            "userName": "u***@example.com",
+            "phone": "***-***-1234",
+            "secondaryPhone": None,
+        }
         _record({"type": "init", "username": username, "device_id": device_id, "pid": os.getpid()})
 
     async def connect(self):
+        if os.environ.get("MOCK_NETWORK_OUTAGE") == "1":
+            raise subarulink.SubaruException("aiohttp.ClientConnectionError")
         _record({"type": "connect"})
+        self._connect_called = True
+        if self._websession is not None:
+            self._websession.cookie_jar.update_cookies(
+                {"JSESSIONID": "SYNTHETIC_2FA_TOKEN_001"},
+                response_url=URL("https://mobileapi.prod.subarucs.com/g2v33/login.json"),
+            )
+        if self.device_registered:
+            self._vehicles_loaded = True
         return True
 
     async def request_auth_code(self, method):
         _record({"type": "request_2fa", "method": method})
-        return method in self.contact_methods
+        if self._username == "fail2fareq@example.com":
+            return False
+        return method in self.contact_methods and bool(self.contact_methods[method])
 
     async def submit_auth_code(self, code):
-        _record({"type": "submit_2fa", "code": code})
+        if os.environ.get("MOCK_NETWORK_OUTAGE") == "1":
+            raise subarulink.SubaruException("aiohttp.ClientConnectionError")
+        jsess = None
+        if self._websession is not None:
+            cookies = self._websession.cookie_jar.filter_cookies(
+                URL("https://mobileapi.prod.subarucs.com/g2v33/twoStepAuthVerify.json")
+            )
+            if cookies.get("JSESSIONID") is not None:
+                jsess = cookies.get("JSESSIONID").value
+        _record({
+            "type": "submit_2fa",
+            "code": code,
+            "has_jsessionid": bool(jsess),
+            "jsessionid": jsess,
+            "connected_before": self._connect_called,
+        })
+        if os.environ.get("MOCK_STALE_2FA_SESSION") == "1" and not self._connect_called:
+            raise subarulink.SubaruException(
+                "HTTP 401: Session expired "
+                "RequestInfo(url=URL('https://mobileapi.prod.subarucs.com/g2v33/twoStepAuthVerify.json'), headers={'Cookie': 'JSESSIONID=SYNTHETIC_2FA_TOKEN_001'})"
+            )
         if code == "654321":
             self.device_registered = True
             return True
         return False
 
     def get_vehicles(self):
-        return ["JF2BTANC0R0000001", "JF2GTAPC0P0000002"]
+        return ["JF2BTANC0R0000001", "JF2GTAPC0P0000002"] if self._vehicles_loaded else []
 
     def vin_to_name(self, vin):
         return "Outback XT" if vin.endswith("1") else "Crosstrek PHEV"
@@ -390,12 +690,87 @@ async function testBridgeLifecycleConcurrencyAndCrashRecovery() {
     assert.equal(defaultPathCheck.runtimeDir, path.join(tmpDir, 'subarulink', '.runtime'));
     assert.equal(defaultPathCheck.stateFilePath, path.join(tmpDir, 'subarulink', 'subarulink.cfg'));
     assert.equal(
+      defaultPathCheck.twoFactorSessionFilePath,
+      path.join(tmpDir, 'subarulink', '2fa-session.json'),
+    );
+    assert.equal(
       defaultPathCheck.venvPythonPath,
       path.join(tmpDir, 'subarulink', '.runtime', 'venv', 'bin', 'python'),
     );
 
-    // 3a. Test 2FA flows (2fa_required -> case-insensitive 2fa_code_sent -> 2fa code accepted)
+    const sessionFilePath = path.join(tmpDir, 'subarulink', '2fa-session.json');
+    const stateFilePath = path.join(tmpDir, 'subarulink', 'subarulink.cfg');
+    const readEvents = () => (fs.existsSync(logPath) ? JSON.parse(fs.readFileSync(logPath, 'utf8')) : []);
+    const reset2faState = (loggerObj) => {
+      fs.rmSync(sessionFilePath, { force: true });
+      fs.rmSync(stateFilePath, { force: true });
+      fs.rmSync(logPath, { force: true });
+      loggerObj.logs.length = 0;
+    };
+
+    // 3a. Comprehensive 2FA regression flows
     const logger2fa = createSilentLogger();
+
+    // 3a.1 Unmatched contact method must fail cleanly (error log, no "code sent", no 2fa-session.json, no null method advertised)
+    reset2faState(logger2fa);
+    const bridgeInvalidMethod = new SubaruPythonBridge(
+      logger2fa,
+      {
+        platform: 'SubaruLink',
+        name: 'SubaruLink',
+        username: 'needs2fa@example.com',
+        password: 'secret',
+        pin: '1234',
+        twoFactorContactMethod: 'not-a-valid-option',
+      },
+      tmpDir,
+      { venvPythonPath: VENV_PYTHON, env: mockEnv },
+    );
+    assert.equal(await bridgeInvalidMethod.start(), false);
+    await bridgeInvalidMethod.stop();
+    assert.ok(
+      logger2fa.logs.some((l) => l.level === 'error' && l.msg.includes('not-a-valid-option')),
+      'Expected error log for unmatched contact method',
+    );
+    assert.ok(
+      !logger2fa.logs.some((l) => l.msg.includes('verification code sent')),
+      'Must never log code sent when contact method is unmatched',
+    );
+    assert.ok(
+      !logger2fa.logs.some((l) => l.msg.includes('secondaryPhone')),
+      'Null/blank contact methods must never be advertised in logs',
+    );
+    assert.equal(fs.existsSync(sessionFilePath), false, 'Must not write 2fa-session.json on unmatched method');
+
+    // 3a.2 Upstream request_auth_code() -> False must fail cleanly (error log, no "code sent", no 2fa-session.json)
+    reset2faState(logger2fa);
+    const bridgeReqRejected = new SubaruPythonBridge(
+      logger2fa,
+      {
+        platform: 'SubaruLink',
+        name: 'SubaruLink',
+        username: 'fail2fareq@example.com',
+        password: 'secret',
+        pin: '1234',
+        twoFactorContactMethod: 'email',
+      },
+      tmpDir,
+      { venvPythonPath: VENV_PYTHON, env: mockEnv },
+    );
+    assert.equal(await bridgeReqRejected.start(), false);
+    await bridgeReqRejected.stop();
+    assert.ok(
+      logger2fa.logs.some((l) => l.level === 'error' && l.msg.includes('rejected')),
+      'Expected error log when request_auth_code() returns False',
+    );
+    assert.ok(
+      !logger2fa.logs.some((l) => l.msg.includes('verification code sent')),
+      'Must never log code sent when request_auth_code() returns False',
+    );
+    assert.equal(fs.existsSync(sessionFilePath), false, 'Must not write 2fa-session.json on rejected request');
+
+    // 3a.3 Masked value resolution -> session persistence (0600) -> non-6-digit & wrong-code retry -> pre-connect happy path
+    reset2faState(logger2fa);
     const bridge2faReq = new SubaruPythonBridge(
       logger2fa,
       {
@@ -404,15 +779,78 @@ async function testBridgeLifecycleConcurrencyAndCrashRecovery() {
         username: 'needs2fa@example.com',
         password: 'secret',
         pin: '1234',
-        twoFactorContactMethod: 'username', // lowercase on purpose to test canonical matching -> 'userName'
+        twoFactorContactMethod: 'user@example.com', // masked email match -> 'userName'
       },
       tmpDir,
       { venvPythonPath: VENV_PYTHON, env: mockEnv },
     );
-    const reqSent = await bridge2faReq.start();
-    assert.equal(reqSent, false, 'Expected start() to return false while waiting for 2FA code');
+    assert.equal(await bridge2faReq.start(), false, 'Expected start() to return false while waiting for 2FA code');
     await bridge2faReq.stop();
+    assert.ok(
+      logger2fa.logs.some((l) => l.level === 'warn' && l.msg.includes('sent via "userName"')),
+      'Expected code sent warning via resolved "userName"',
+    );
+    assert.ok(fs.existsSync(sessionFilePath), 'Expected 2fa-session.json to be created');
+    assert.equal(fs.statSync(sessionFilePath).mode & 0o777, 0o600, 'Expected 0600 perms on 2fa-session.json');
+    const savedSession = JSON.parse(fs.readFileSync(sessionFilePath, 'utf8'));
+    assert.equal(savedSession.cookies[0].name, 'JSESSIONID');
 
+    // Restart with non-6-digit code ("12345"): 0 submit_2fa, 0 connect, session preserved
+    fs.rmSync(logPath, { force: true });
+    logger2fa.logs.length = 0;
+    const bridgeNon6Digit = new SubaruPythonBridge(
+      logger2fa,
+      {
+        platform: 'SubaruLink',
+        name: 'SubaruLink',
+        username: 'needs2fa@example.com',
+        password: 'secret',
+        pin: '1234',
+        twoFactorContactMethod: 'user@example.com',
+        twoFactorCode: '12345',
+      },
+      tmpDir,
+      { venvPythonPath: VENV_PYTHON, env: mockEnv },
+    );
+    assert.equal(await bridgeNon6Digit.start(), false);
+    await bridgeNon6Digit.stop();
+    const non6Events = readEvents();
+    assert.equal(non6Events.filter((e) => e.type === 'submit_2fa').length, 0);
+    assert.equal(non6Events.filter((e) => e.type === 'connect').length, 0);
+    assert.ok(logger2fa.logs.some((l) => l.level === 'error' && l.msg.includes('6 digits')));
+    assert.ok(fs.existsSync(sessionFilePath), 'Non-6-digit typo must preserve 2fa-session.json');
+
+    // Restart with wrong 6-digit code ("000000"): 1 submit_2fa (pre-connect, with JSESSIONID), 0 connect, session preserved
+    fs.rmSync(logPath, { force: true });
+    logger2fa.logs.length = 0;
+    const bridgeWrongCode = new SubaruPythonBridge(
+      logger2fa,
+      {
+        platform: 'SubaruLink',
+        name: 'SubaruLink',
+        username: 'needs2fa@example.com',
+        password: 'secret',
+        pin: '1234',
+        twoFactorContactMethod: 'user@example.com',
+        twoFactorCode: '000000',
+      },
+      tmpDir,
+      { venvPythonPath: VENV_PYTHON, env: mockEnv },
+    );
+    assert.equal(await bridgeWrongCode.start(), false);
+    await bridgeWrongCode.stop();
+    const wrongEvents = readEvents();
+    const wrongSubmits = wrongEvents.filter((e) => e.type === 'submit_2fa');
+    assert.equal(wrongSubmits.length, 1, 'Wrong 6-digit code must not double-submit');
+    assert.equal(wrongSubmits[0].connected_before, false);
+    assert.equal(wrongSubmits[0].has_jsessionid, true);
+    assert.equal(wrongEvents.filter((e) => e.type === 'connect').length, 0, 'Wrong code must not trigger fresh connect');
+    assert.ok(logger2fa.logs.some((l) => l.level === 'error' && l.msg.includes('rejected')));
+    assert.ok(fs.existsSync(sessionFilePath), 'Wrong 6-digit code must preserve 2fa-session.json for retry');
+
+    // Restart with valid 6-digit code ("654321"): pre-connect succeeds with restored JSESSIONID -> connect loads vehicles -> session deleted
+    fs.rmSync(logPath, { force: true });
+    logger2fa.logs.length = 0;
     const bridge2faSubmit = new SubaruPythonBridge(
       logger2fa,
       {
@@ -421,18 +859,205 @@ async function testBridgeLifecycleConcurrencyAndCrashRecovery() {
         username: 'needs2fa@example.com',
         password: 'secret',
         pin: '1234',
-        twoFactorContactMethod: 'username',
+        twoFactorContactMethod: 'user@example.com',
         twoFactorCode: '654321',
       },
       tmpDir,
       { venvPythonPath: VENV_PYTHON, env: mockEnv },
     );
-    const codeAccepted = await bridge2faSubmit.start();
-    assert.equal(codeAccepted, true, 'Expected start() to return true when valid 2FA code is submitted');
+    assert.equal(await bridge2faSubmit.start(), true, 'Expected start() to return true when valid 2FA code is submitted');
+    const post2faVehicles = await bridge2faSubmit.discoverVehicles();
+    assert.equal(post2faVehicles.length, 2, 'Expected connect() after pre-connect 2FA to populate vehicles');
     await bridge2faSubmit.stop();
+    const okEvents = readEvents();
+    const okSubmitIdx = okEvents.findIndex((e) => e.type === 'submit_2fa');
+    const okConnectIdx = okEvents.findIndex((e) => e.type === 'connect');
+    assert.ok(okSubmitIdx >= 0 && okConnectIdx > okSubmitIdx, 'Expected submit_2fa before connect');
+    assert.equal(okEvents[okSubmitIdx].connected_before, false);
+    assert.equal(okEvents[okSubmitIdx].jsessionid, 'SYNTHETIC_2FA_TOKEN_001');
+    assert.equal(fs.existsSync(sessionFilePath), false, 'Expected 2fa-session.json deleted after success');
+    assert.ok(
+      logger2fa.logs.some((l) => l.level === 'info' && l.msg.includes('clear the temporary 2FA fields')),
+      'Expected info reminder to clear temporary 2FA fields',
+    );
+    assert.ok(
+      !logger2fa.logs.some((l) => l.msg.includes('SYNTHETIC_2FA_TOKEN_001')),
+      'Cookie values must never appear in Homebridge logs',
+    );
 
-    // Remove state file from 2FA test so we also verify automatic deviceId generation + persistence
-    fs.rmSync(path.join(tmpDir, 'subarulink', 'subarulink.cfg'), { force: true });
+    // 3a.4 Startup network outage preservation (MOCK_NETWORK_OUTAGE=1) & stale session fallback (MOCK_STALE_2FA_SESSION=1)
+    reset2faState(logger2fa);
+    const bridgeOutageReq = new SubaruPythonBridge(
+      logger2fa,
+      {
+        platform: 'SubaruLink',
+        name: 'SubaruLink',
+        username: 'needs2fa@example.com',
+        password: 'secret',
+        pin: '1234',
+        twoFactorContactMethod: 'sms',
+      },
+      tmpDir,
+      { venvPythonPath: VENV_PYTHON, env: mockEnv },
+    );
+    assert.equal(await bridgeOutageReq.start(), false);
+    await bridgeOutageReq.stop();
+    assert.ok(fs.existsSync(sessionFilePath));
+
+    const bridgeOutageFail = new SubaruPythonBridge(
+      logger2fa,
+      {
+        platform: 'SubaruLink',
+        name: 'SubaruLink',
+        username: 'needs2fa@example.com',
+        password: 'secret',
+        pin: '1234',
+        twoFactorCode: '654321',
+      },
+      tmpDir,
+      { venvPythonPath: VENV_PYTHON, env: { ...mockEnv, MOCK_NETWORK_OUTAGE: '1' } },
+    );
+    assert.equal(await bridgeOutageFail.start(), false);
+    await bridgeOutageFail.stop();
+    assert.ok(fs.existsSync(sessionFilePath), 'Startup outage failing connect() must preserve 2fa-session.json');
+
+    const bridgeOutageRecover = new SubaruPythonBridge(
+      logger2fa,
+      {
+        platform: 'SubaruLink',
+        name: 'SubaruLink',
+        username: 'needs2fa@example.com',
+        password: 'secret',
+        pin: '1234',
+        twoFactorCode: '654321',
+      },
+      tmpDir,
+      { venvPythonPath: VENV_PYTHON, env: mockEnv },
+    );
+    assert.equal(await bridgeOutageRecover.start(), true);
+    await bridgeOutageRecover.stop();
+    assert.equal(fs.existsSync(sessionFilePath), false);
+
+    // Stale 401 session fallback -> connect() clears deferred 2fa-session.json -> fallback submit_auth_code succeeds
+    reset2faState(logger2fa);
+    const bridgeStaleReq = new SubaruPythonBridge(
+      logger2fa,
+      {
+        platform: 'SubaruLink',
+        name: 'SubaruLink',
+        username: 'needs2fa@example.com',
+        password: 'secret',
+        pin: '1234',
+        twoFactorContactMethod: 'userName',
+      },
+      tmpDir,
+      { venvPythonPath: VENV_PYTHON, env: mockEnv },
+    );
+    assert.equal(await bridgeStaleReq.start(), false);
+    await bridgeStaleReq.stop();
+    assert.ok(fs.existsSync(sessionFilePath));
+
+    logger2fa.logs.length = 0;
+    const bridgeStaleFallback = new SubaruPythonBridge(
+      logger2fa,
+      {
+        platform: 'SubaruLink',
+        name: 'SubaruLink',
+        username: 'needs2fa@example.com',
+        password: 'secret',
+        pin: '1234',
+        twoFactorCode: '654321',
+      },
+      tmpDir,
+      { venvPythonPath: VENV_PYTHON, env: { ...mockEnv, MOCK_STALE_2FA_SESSION: '1' } },
+    );
+    assert.equal(await bridgeStaleFallback.start(), true, 'Expected fallback connect() -> submit_auth_code() to succeed');
+    const fallbackVehicles = await bridgeStaleFallback.discoverVehicles();
+    assert.equal(fallbackVehicles.length, 2, 'Expected vehicles loaded after fallback 2FA');
+    await bridgeStaleFallback.stop();
+    assert.equal(fs.existsSync(sessionFilePath), false, 'Expected 2fa-session.json deleted after fallback');
+    assert.ok(
+      !logger2fa.logs.some((l) => l.msg.includes('SYNTHETIC_2FA_TOKEN_001')),
+      'Sanitized fallback logs must never contain JSESSIONID',
+    );
+
+    // 3a.5 Raw JSON-RPC test for request_2fa / submit_2fa (used by scripts/interactive-auth.mjs)
+    reset2faState(logger2fa);
+    {
+      const rawProc = spawn(VENV_PYTHON, ['-u', BRIDGE_SCRIPT], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...process.env, ...mockEnv },
+      });
+      const rpcResponses = [];
+      let rpcBuf = '';
+      let rpcWaiter = null;
+      rawProc.stdout.on('data', (chunk) => {
+        rpcBuf += chunk.toString('utf8');
+        let idx;
+        while ((idx = rpcBuf.indexOf('\n')) >= 0) {
+          const line = rpcBuf.slice(0, idx).trim();
+          rpcBuf = rpcBuf.slice(idx + 1);
+          if (line) {
+            rpcResponses.push(JSON.parse(line));
+            if (rpcWaiter) rpcWaiter();
+          }
+        }
+      });
+      const sendRawRpc = (id, method, params) => {
+        const targetCount = rpcResponses.length + 1;
+        rawProc.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+        return new Promise((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error(`Raw RPC ${method} timed out`)), 10000);
+          const check = () => {
+            if (rpcResponses.length >= targetCount) {
+              clearTimeout(t);
+              rpcWaiter = null;
+              resolve(rpcResponses[rpcResponses.length - 1]);
+            }
+          };
+          rpcWaiter = check;
+          check();
+        });
+      };
+
+      const rInit = await sendRawRpc(1, 'init', {
+        username: 'needs2fa@example.com',
+        password: 'secret',
+        pin: '1234',
+        state_file: stateFilePath,
+        two_factor_session_file: sessionFilePath,
+      });
+      assert.equal(rInit.result.status, '2fa_required');
+      assert.equal(rInit.result.contact_methods.secondaryPhone, undefined);
+
+      fs.writeFileSync(sessionFilePath, '{"dummy":true}', { mode: 0o600 });
+      const rBadMethod = await sendRawRpc(2, 'request_2fa', { contact_method: 'not-a-valid-option' });
+      assert.equal(rBadMethod.result.success, false);
+      assert.ok(rBadMethod.result.message.includes('not-a-valid-option'));
+      assert.equal(fs.existsSync(sessionFilePath), false, 'Failed request_2fa must clear stale 2fa-session.json');
+
+      fs.writeFileSync(sessionFilePath, '{"dummy":true}', { mode: 0o600 });
+      const rSms = await sendRawRpc(3, 'request_2fa', { contact_method: 'sms' });
+      assert.equal(rSms.result.success, true);
+      assert.equal(rSms.result.contact_method, 'phone');
+      assert.equal(rSms.result.destination, '***-***-1234');
+
+      const rBadCode = await sendRawRpc(4, 'submit_2fa', { code: '123' });
+      assert.equal(rBadCode.result.success, false);
+      assert.ok(rBadCode.result.message.includes('6 digits'));
+
+      const rGoodCode = await sendRawRpc(5, 'submit_2fa', { code: '654321' });
+      assert.equal(rGoodCode.result.success, true);
+      assert.equal(rGoodCode.result.device_registered, true);
+      assert.equal(fs.existsSync(sessionFilePath), false, 'Successful submit_2fa must delete 2fa-session.json');
+
+      await sendRawRpc(6, 'shutdown', {});
+      await new Promise((resolve) => rawProc.on('exit', resolve));
+    }
+
+    // Remove state files from 2FA tests so Step 3b verifies automatic deviceId generation + persistence from scratch
+    fs.rmSync(stateFilePath, { force: true });
+    fs.rmSync(sessionFilePath, { force: true });
 
     // 3b. Standard session + CLI config parity + telemetry + commands + concurrency + crash recovery
     const logger = createSilentLogger();
@@ -774,6 +1399,7 @@ async function main() {
   console.log('  homebridge-subarulink End-to-End Verification Smoke Suite   ');
   console.log('==============================================================');
   await testUpstreamPackageSignatures();
+  await testBridgeHelpersUnit();
   await testRawJsonRpcFramingAndErrors();
   await testBridgeLifecycleConcurrencyAndCrashRecovery();
   await testHomebridgeV2CachedAccessoryRestart();
