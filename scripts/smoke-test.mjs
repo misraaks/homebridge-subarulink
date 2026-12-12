@@ -1575,7 +1575,11 @@ async function testHomebridgeVerificationSelfCheck() {
         ['--import', stubFile, hbBin, '-U', storageDir, '-P', PLUGIN_ROOT],
         {
           stdio: 'pipe',
-          env: { ...process.env, HOME: fakeHome },
+          env: {
+            ...process.env,
+            HOME: fakeHome,
+            npm_config_logs_max: '0',
+          },
         },
       );
 
@@ -1606,7 +1610,13 @@ async function testHomebridgeVerificationSelfCheck() {
       proc.on('exit', (code) => {
         clearTimeout(failTimer);
         const shutdownMs = sigtermSentAt ? Date.now() - sigtermSentAt : -1;
-        const homeWrites = fs.readdirSync(fakeHome, { recursive: true });
+        // Ignore `.npm` artifacts written by Homebridge core's own `npm root -g` discovery call
+        const homeWrites = fs
+          .readdirSync(fakeHome, { recursive: true })
+          .filter((entry) => {
+            const norm = String(entry).replace(/\\/g, '/');
+            return norm !== '.npm' && !norm.startsWith('.npm/');
+          });
         const pluginLoaded =
           /Initializing SubaruLink platform/i.test(out) || /^\s*\[SubaruLink\]/m.test(out);
         fs.rmSync(storageDir, { recursive: true, force: true });
