@@ -3,7 +3,7 @@
   "pluginType": "platform",
   "singular": true,
   "strictValidation": false,
-  "headerDisplay": "Native TypeScript MySubaru / STARLINK integration for Homebridge. Configure your account credentials below (no manual subarulink.cfg required). For first-time 2FA registration, select Email or SMS under Device Identity & Two-Factor Authentication (2FA) below.",
+  "headerDisplay": "Connect your MySubaru (STARLINK) vehicles to Apple Home. Enter your account details below to get started. First-time setup requires a one-time 2FA verification under Two-Factor Authentication & Device Identity.",
   "schema": {
     "type": "object",
     "required": [
@@ -20,7 +20,7 @@
         "default": "SubaruLink"
       },
       "username": {
-        "title": "MySubaru Username (Email)",
+        "title": "MySubaru Email",
         "type": "string",
         "placeholder": "you@example.com"
       },
@@ -32,16 +32,16 @@
         }
       },
       "pin": {
-        "title": "MySubaru 4-Digit Security PIN",
+        "title": "4-Digit Security PIN",
         "type": "string",
         "pattern": "^[0-9]{4}$",
         "x-schema-form": {
           "type": "password"
         },
-        "description": "Required for remote commands (lock, unlock, remote start/stop, horn, lights)."
+        "description": "Your MySubaru PIN, required for remote lock, unlock, engine start/stop, horn, and lights."
       },
       "country": {
-        "title": "Country",
+        "title": "Region",
         "type": "string",
         "default": "USA",
         "oneOf": [
@@ -49,101 +49,107 @@
           { "title": "Canada (CAN)", "enum": ["CAN"] }
         ]
       },
-      "deviceId": {
-        "title": "Device ID (Optional)",
-        "type": "integer",
-        "description": "Leave blank to automatically generate and persist a unique Device ID inside your Homebridge storage folder. If migrating from an existing subarulink.cfg, paste your old 10-digit device_id here to skip 2FA."
-      },
-      "deviceName": {
-        "title": "Device Name",
-        "type": "string",
-        "default": "homebridge-subarulink",
-        "description": "Name shown in your MySubaru Authorized Devices list."
-      },
       "vin": {
-        "title": "Target Vehicle VIN (Optional)",
+        "title": "Vehicle VIN (Optional)",
         "type": "string",
-        "description": "Leave blank to automatically discover all remote-capable vehicles on your account, or specify a single VIN."
+        "description": "Leave blank to include all eligible vehicles on your account, or enter a single VIN."
       },
       "defaultPreset": {
-        "title": "Primary Remote Start Climate Preset",
+        "title": "Primary Remote Start Preset",
         "type": "string",
         "default": "Full Heat",
-        "description": "Exact name of the climate preset (e.g., 'Full Heat', 'Full Cool', 'Auto', or a custom user preset created in the MySubaru app) for the primary Remote Start switch."
+        "description": "Exact preset name from the MySubaru app (e.g. 'Full Heat', 'Full Cool', 'Auto', or a custom preset)."
       },
       "additionalPresets": {
-        "title": "Additional Climate Preset Switches",
+        "title": "Extra Remote Start Presets",
         "type": "array",
         "items": {
           "type": "string"
         },
         "default": ["Full Cool", "Auto"],
-        "description": "Optional additional climate preset names to expose as separate switches in HomeKit."
+        "description": "Optional extra climate presets to expose as separate Remote Start switches."
       },
       "engineRunDurationMinutes": {
-        "title": "Remote Start Auto-Off Timer (Minutes)",
+        "title": "Remote Start Switch Auto-Off (Minutes)",
         "type": "integer",
         "default": 10,
         "minimum": 1,
         "maximum": 20,
-        "description": "Starlink remote start runs the engine for 10 minutes by default. The HomeKit switch will automatically revert to 'Off' after this timer expires unless turned off manually earlier (which sends remote_stop)."
+        "description": "How long the Remote Start switch stays On before resetting to Off (turning it off earlier stops the engine). Ignored when Stateless Buttons mode is enabled."
+      },
+      "useStatelessButtons": {
+        "title": "Use Stateless Buttons for Lock & Remote Start",
+        "type": "boolean",
+        "default": false,
+        "description": "Why: MySubaru's cached lock and engine status often lags behind physical key-fob changes, so Apple Home can show 'Locked' for an unlocked car. Enabling this replaces the Door Lock and stateful Remote Start switches with momentary press-and-reset buttons ('Lock Doors', 'Unlock Doors', 'Remote Start', and 'Stop Engine') that always fire on tap. Trade-offs: you lose the native Apple Home Lock icon, Siri 'lock/unlock my car' phrasing, and Apple Home's Face ID/passcode confirmation prompt before unlocking; existing scenes or automations using the Lock or turning Remote Start off must be updated."
       },
       "unlockMode": {
-        "title": "Default Door Unlock Target",
+        "title": "Unlock Target",
         "type": "string",
         "default": "ALL_DOORS",
         "oneOf": [
           { "title": "All Doors", "enum": ["ALL_DOORS"] },
           { "title": "Driver's Door Only", "enum": ["DRIVERS_DOOR"] },
           { "title": "Tailgate / Rear Gate", "enum": ["TAILGATE_DOOR"] }
-        ]
+        ],
+        "description": "Which doors open when you trigger Unlock."
+      },
+      "commandGapSeconds": {
+        "title": "Delay Between Queued Commands (Seconds)",
+        "type": "number",
+        "default": 2,
+        "minimum": 0,
+        "maximum": 30,
+        "description": "MySubaru runs one remote command at a time. When an automation sends multiple actions together, they wait in a queue with this pause between them. Remote Start always runs before Unlock because starting the engine locks the doors."
       },
       "exposeTailgateUnlockSwitch": {
-        "title": "Expose Separate Tailgate Unlock Switch",
+        "title": "Show Unlock Tailgate Button",
         "type": "boolean",
         "default": false,
-        "description": "Creates a momentary button to unlock only the tailgate (if supported by your model)."
-      },
-      "exposeHornSwitch": {
-        "title": "Expose Panic Horn Switch",
-        "type": "boolean",
-        "default": false,
-        "description": "Exposes a switch in HomeKit to trigger/stop the vehicle horn."
+        "description": "Adds a momentary button to unlock only the rear gate (supported models)."
       },
       "exposeLightsSwitch": {
-        "title": "Expose Flash Lights Switch",
+        "title": "Show Flash Lights Switch",
         "type": "boolean",
         "default": true,
-        "description": "Exposes a switch in HomeKit to flash/stop the vehicle hazard lights."
+        "description": "Adds a switch to flash or stop the hazard lights."
+      },
+      "exposeHornSwitch": {
+        "title": "Show Horn Switch",
+        "type": "boolean",
+        "default": false,
+        "description": "Adds a switch to sound or stop the vehicle horn."
       },
       "exposeLocateSwitch": {
-        "title": "Expose 'Force Vehicle Wake & Poll' Switch",
+        "title": "Show Refresh Vehicle Status Button",
         "type": "boolean",
         "default": true,
-        "description": "Exposes a momentary switch that wakes the car's DCM cellular module (Controller.update) to pull fresh sensor data on demand."
+        "description": "Adds a momentary button that wakes the vehicle on demand to pull fresh sensor readings."
       },
       "exposeDoorWindowSensors": {
-        "title": "Expose Door, Boot, Hood & Window Contact Sensors",
+        "title": "Show Door, Trunk, Hood & Window Sensors",
         "type": "boolean",
         "default": true,
-        "description": "Exposes HomeKit Contact Sensors for doors, trunk/tailgate, and engine hood, plus power windows and sunroof when reported by your vehicle."
+        "description": "Adds Apple Home contact sensors for doors, trunk/tailgate, hood, and supported power windows or sunroof."
       },
       "fetchIntervalMinutes": {
-        "title": "Server Cache Poll Interval (Minutes)",
+        "title": "Cloud Status Check Interval (Minutes)",
         "type": "integer",
         "default": 15,
         "minimum": 5,
-        "description": "How often to poll Subaru's cloud cache (Controller.fetch). This does NOT wake the car or drain the 12V battery."
+        "maximum": 1440,
+        "description": "How often to read Subaru's cached vehicle status. Does not wake the car or use the 12V battery."
       },
       "updateIntervalMinutes": {
-        "title": "Active Vehicle Wake Interval (Minutes, 0 = Disabled)",
+        "title": "Active Vehicle Wake Interval (Minutes, 0 = Off)",
         "type": "integer",
         "default": 0,
         "minimum": 0,
-        "description": "WARNING: Actively waking the car (Controller.update) uses the 12V auxiliary battery. Set to 0 (recommended) to never wake the car on a timer, or >= 60 (120+ minutes recommended) for periodic updates."
+        "maximum": 10080,
+        "description": "Leave at 0 for normal use. Waking the car on a schedule drains the 12V battery if the vehicle sits parked for days; if enabled, use 60+ minutes (120+ recommended)."
       },
       "twoFactorContactMethod": {
-        "title": "2FA Contact Method (Initial Registration)",
+        "title": "2FA Contact Method (First-Time Setup)",
         "type": "string",
         "default": "",
         "oneOf": [
@@ -151,19 +157,30 @@
           { "title": "Email", "enum": ["email"] },
           { "title": "SMS / Phone", "enum": ["sms"] }
         ],
-        "description": "Select Email or SMS during initial device registration, then save and restart Homebridge to request a 6-digit code. Safe to leave set after registration completes."
+        "description": "During initial setup, choose Email or SMS / Phone, save, and restart Homebridge to send a 6-digit code. Safe to leave selected afterward."
       },
       "twoFactorCode": {
-        "title": "2FA 6-Digit Verification Code (Initial Registration)",
+        "title": "2FA 6-Digit Verification Code",
         "type": "string",
-        "description": "Once you receive the 6-digit Email/SMS code, paste it here and restart Homebridge promptly while the verification session is active. Clearing these 2FA fields after registration succeeds is optional (already-used codes are safely ignored)."
+        "description": "Enter the 6-digit code you received, save, and restart Homebridge promptly before it expires. Leaving an already-used code here afterward is harmless."
+      },
+      "deviceId": {
+        "title": "Device ID (Optional)",
+        "type": "integer",
+        "description": "Generated and saved automatically. Only set this if migrating an existing Device ID from another setup to skip 2FA."
+      },
+      "deviceName": {
+        "title": "Device Name",
+        "type": "string",
+        "default": "homebridge-subarulink",
+        "description": "Label shown under Authorized Devices in your MySubaru account."
       }
     }
   },
   "layout": [
     {
       "type": "fieldset",
-      "title": "MySubaru Credentials",
+      "title": "MySubaru Account",
       "items": [
         "name",
         "username",
@@ -184,9 +201,11 @@
     },
     {
       "type": "fieldset",
-      "title": "Doors, Sensors & Feature Switches",
+      "title": "Controls, Sensors & Command Queue",
       "items": [
+        "useStatelessButtons",
         "unlockMode",
+        "commandGapSeconds",
         "exposeTailgateUnlockSwitch",
         "exposeLightsSwitch",
         "exposeHornSwitch",
@@ -196,7 +215,7 @@
     },
     {
       "type": "fieldset",
-      "title": "Telemetry Polling & 12V Battery Protection",
+      "title": "Polling & 12V Battery Protection",
       "items": [
         "fetchIntervalMinutes",
         "updateIntervalMinutes"
@@ -204,14 +223,14 @@
     },
     {
       "type": "fieldset",
-      "title": "Device Identity & Two-Factor Authentication (2FA)",
+      "title": "Two-Factor Authentication & Device Identity",
       "expandable": true,
       "expanded": false,
       "items": [
-        "deviceId",
-        "deviceName",
         "twoFactorContactMethod",
-        "twoFactorCode"
+        "twoFactorCode",
+        "deviceId",
+        "deviceName"
       ]
     }
   ]

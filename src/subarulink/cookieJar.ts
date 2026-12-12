@@ -159,6 +159,10 @@ export class CookieJar {
 
         switch (attrName) {
           case 'domain': {
+            if (!attrVal) {
+              // RFC-6265 §5.2.3: ignore empty Domain attribute-value (keep host-only)
+              break;
+            }
             const cleaned = attrVal.replace(/^\.+/, '').toLowerCase();
             if (!cleaned || INVALID_HOST_RE.test(cleaned)) {
               rejectedDomain = true;

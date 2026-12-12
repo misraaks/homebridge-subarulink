@@ -101,6 +101,7 @@ export class Controller {
   private readonly vehicles = new Map<string, VehicleInfo>();
   private readonly vehicleLocks = new Map<string, AsyncMutex>();
   private readonly controllerLock = new AsyncMutex();
+  private readonly sessionLock = new AsyncMutex();
   private readonly rawApiData = new Map<string, Record<string, any>>();
   private pin: string;
   private pinLockout = false;
@@ -154,8 +155,20 @@ export class Controller {
     return this.connection.submitAuthCode(code);
   }
 
+  public getSessionEpoch(): number {
+    return this.connection.getSessionEpoch();
+  }
+
   public resetSession(): void {
     this.connection.resetSession();
+  }
+
+  public async resetSessionIfEpoch(expectedEpoch?: number): Promise<void> {
+    await this.sessionLock.runExclusive(async () => {
+      if (expectedEpoch === undefined || this.connection.getSessionEpoch() === expectedEpoch) {
+        this.connection.resetSession();
+      }
+    });
   }
 
   public getVehicles(): string[] {
@@ -327,7 +340,9 @@ export class Controller {
       const nowSec = Date.now() / 1000;
       if (force || nowSec - lastFetchSec > this.fetchInterval) {
         const result = await this.fetchStatus(upper, force);
-        vehicle.last_fetch = new Date(nowSec * 1000);
+        if (result) {
+          vehicle.last_fetch = new Date(nowSec * 1000);
+        }
         return result;
       }
       return false;
@@ -438,13 +453,45 @@ export class Controller {
     if (!presetData) {
       throw new SubaruException(`Climate preset '${presetName}' does not exist`);
     }
-    await this.connection.validateSession(upper);
-    const jsResp = await this.post(api.API_G2_SAVE_RES_QUICK_START_SETTINGS, presetData);
-    if (jsResp.success) {
+
+    let jsResp: Record<string, any> | null = null;
+    let triesLeft = 2;
+    while (triesLeft > 0) {
+      let retryAfterReset = false;
+      jsResp = await this.sessionLock.runExclusive(async () => {
+        try {
+          await this.connection.validateSession(upper);
+          return await this.post(api.API_G2_SAVE_RES_QUICK_START_SETTINGS, presetData);
+        } catch (err) {
+          if (this.isHttpStatusError(err, [401, 403]) && triesLeft > 1) {
+            this.connection.resetSession();
+            retryAfterReset = true;
+            return null;
+          }
+          throw err;
+        }
+      });
+      if (retryAfterReset) {
+        triesLeft--;
+        continue;
+      }
+      if (jsResp?.success) {
+        break;
+      }
+      if (this.isSessionRetryError(jsResp?.errorCode) && triesLeft > 1) {
+        triesLeft--;
+        continue;
+      }
+      break;
+    }
+
+    if (jsResp?.success) {
       const [success] = await this.actuate(upper, api.API_G2_REMOTE_ENGINE_START, presetData);
       return success;
     }
-    throw new SubaruException(`Climate preset '${presetName}' failed`);
+    throw new SubaruException(
+      `Climate preset '${presetName}' failed (${String(jsResp?.errorCode ?? 'unknown')})`,
+    );
   }
 
   public invalidPinEntered(): boolean {
@@ -475,6 +522,17 @@ export class Controller {
     return jsResp;
   }
 
+  private isSessionRetryError(errorCode: unknown): boolean {
+    return errorCode === api.API_ERROR_SOA_403 || errorCode === api.API_ERROR_INVALID_TOKEN;
+  }
+
+  private isHttpStatusError(err: unknown, statuses: readonly number[]): boolean {
+    if (!(err instanceof SubaruException)) {
+      return false;
+    }
+    return statuses.some((s) => err.message.includes(`HTTP ${s}`));
+  }
+
   private checkErrorCode(jsResp: Record<string, any>): void {
     const error = jsResp.errorCode;
     if (error === api.API_ERROR_SOA_403 || error === api.API_ERROR_INVALID_TOKEN) {
@@ -482,7 +540,8 @@ export class Controller {
       this.connection.resetSession();
     } else if (
       error === api.API_ERROR_INVALID_CREDENTIALS ||
-      error === api.API_ERROR_G1_INVALID_PIN
+      error === api.API_ERROR_G1_INVALID_PIN ||
+      error === api.API_ERROR_G1_PIN_LOCKED
     ) {
       this.logger?.error('PIN is not valid for Subaru remote services');
       this.pinLockout = true;
@@ -533,26 +592,43 @@ export class Controller {
   }
 
   private async remoteQuery(vin: string, cmd: string): Promise<Record<string, any>> {
-    let triesLeft = 2;
-    let jsResp: Record<string, any> | null = null;
-    while (triesLeft > 0) {
-      await this.connection.validateSession(vin);
-      const apiGen = this.effectiveApiGen(vin);
-      jsResp = await this.getVehicleLock(vin).runExclusive(() =>
-        this.get(cmd.replace('api_gen', apiGen)),
+    const upper = vin.toUpperCase();
+    return this.getVehicleLock(upper).runExclusive(async () => {
+      let triesLeft = 2;
+      let jsResp: Record<string, any> | null = null;
+      while (triesLeft > 0) {
+        let retryAfterReset = false;
+        jsResp = await this.sessionLock.runExclusive(async () => {
+          try {
+            await this.connection.validateSession(upper);
+            const apiGen = this.effectiveApiGen(upper);
+            return await this.get(cmd.replace('api_gen', apiGen));
+          } catch (err) {
+            if (this.isHttpStatusError(err, [401, 403]) && triesLeft > 1) {
+              this.connection.resetSession();
+              retryAfterReset = true;
+              return null;
+            }
+            throw err;
+          }
+        });
+        if (retryAfterReset) {
+          triesLeft--;
+          continue;
+        }
+        if (jsResp?.success) {
+          return jsResp;
+        }
+        if (this.isSessionRetryError(jsResp?.errorCode)) {
+          triesLeft--;
+        } else {
+          triesLeft = 0;
+        }
+      }
+      throw new SubaruException(
+        `Remote query failed (${String(jsResp?.errorCode ?? 'unknown')})`,
       );
-      if (jsResp.success) {
-        return jsResp;
-      }
-      if (jsResp.errorCode === api.API_ERROR_SOA_403) {
-        triesLeft--;
-      } else {
-        triesLeft = 0;
-      }
-    }
-    throw new SubaruException(
-      `Remote query failed (${String(jsResp?.errorCode ?? 'unknown')})`,
-    );
+    });
   }
 
   private async remoteCommand(
@@ -570,7 +646,6 @@ export class Controller {
         );
       }
       attempts++;
-      await this.connection.validateSession(upper);
       const [tryAgain, success, jsResp] = await this.getVehicleLock(upper).runExclusive(() =>
         this.executeRemoteCommand(upper, cmd, data, pollUrl),
       );
@@ -590,10 +665,7 @@ export class Controller {
     data: Record<string, unknown> | undefined,
     pollUrl: string,
   ): Promise<[boolean, boolean, Record<string, any>]> {
-    let tryAgain = false;
-    let success = false;
     const apiGen = this.effectiveApiGen(vin);
-
     const formData: Record<string, unknown> = {
       pin: this.pin,
       delay: 0,
@@ -601,22 +673,38 @@ export class Controller {
       ...(data ?? {}),
     };
 
-    let jsResp = await this.post(cmd.replace('api_gen', apiGen), formData);
-    if (jsResp.errorCode === api.API_ERROR_SOA_403) {
-      tryAgain = true;
+    const jsResp = await this.sessionLock.runExclusive(async () => {
+      try {
+        await this.connection.validateSession(vin);
+        return await this.post(cmd.replace('api_gen', apiGen), formData);
+      } catch (err) {
+        if (this.isHttpStatusError(err, [401, 403])) {
+          this.connection.resetSession();
+          return null;
+        }
+        throw err;
+      }
+    });
+    if (!jsResp) {
+      return [true, false, {}];
+    }
+
+    if (this.isSessionRetryError(jsResp.errorCode)) {
+      return [true, false, jsResp];
     }
     if (
       jsResp.errorCode === api.API_ERROR_G1_SERVICE_ALREADY_STARTED ||
       jsResp.errorCode === api.API_ERROR_SERVICE_ALREADY_STARTED
     ) {
       await this.sleepImpl(10_000, this.signal);
-      tryAgain = true;
+      return [true, false, jsResp];
     }
     if (jsResp.success) {
       const reqId = String(jsResp.data?.[api.API_SERVICE_REQ_ID] ?? '');
-      [success, jsResp] = await this.waitRequestStatus(vin, reqId, pollUrl);
+      const [success, pollResp] = await this.waitRequestStatus(vin, reqId, pollUrl);
+      return [false, success, pollResp];
     }
-    return [tryAgain, success, jsResp];
+    return [false, false, jsResp];
   }
 
   private async actuate(
@@ -637,8 +725,37 @@ export class Controller {
   }
 
   private async getVehicleStatus(vin: string): Promise<Record<string, any>> {
-    await this.connection.validateSession(vin);
-    return this.get(api.API_VEHICLE_STATUS);
+    let triesLeft = 2;
+    let jsResp: Record<string, any> | null = null;
+    while (triesLeft > 0) {
+      let retryAfterReset = false;
+      jsResp = await this.sessionLock.runExclusive(async () => {
+        try {
+          await this.connection.validateSession(vin);
+          return await this.get(api.API_VEHICLE_STATUS);
+        } catch (err) {
+          if (this.isHttpStatusError(err, [401, 403]) && triesLeft > 1) {
+            this.connection.resetSession();
+            retryAfterReset = true;
+            return null;
+          }
+          throw err;
+        }
+      });
+      if (retryAfterReset) {
+        triesLeft--;
+        continue;
+      }
+      if (jsResp?.success) {
+        return jsResp;
+      }
+      if (this.isSessionRetryError(jsResp?.errorCode) && triesLeft > 1) {
+        triesLeft--;
+        continue;
+      }
+      break;
+    }
+    return jsResp ?? {};
   }
 
   /**
@@ -653,10 +770,11 @@ export class Controller {
 
     const vsResp = await this.getVehicleStatus(vin);
     rawBucket.vehicleStatus = vsResp;
-    if (vsResp.success && vsResp.data && typeof vsResp.data === 'object') {
-      const status = this.parseVehicleStatus(vsResp, vin);
-      Object.assign(vehicle.vehicle_status, status);
+    if (!vsResp.success || !vsResp.data || typeof vsResp.data !== 'object') {
+      return false;
     }
+    const status = this.parseVehicleStatus(vsResp, vin);
+    Object.assign(vehicle.vehicle_status, status);
 
     if (
       this.getRemoteStatus(vin) &&
@@ -726,12 +844,47 @@ export class Controller {
     const apiGen = this.effectiveApiGen(vin);
 
     while (attemptsLeft > 0) {
-      const jsResp = await this.get(pollUrl.replace('api_gen', apiGen), params);
+      let resetAndRetry = false;
+      let jsResp: Record<string, any> | null = null;
+      try {
+        jsResp = await this.sessionLock.runExclusive(async () => {
+          try {
+            await this.connection.validateSession(vin);
+            return await this.get(pollUrl.replace('api_gen', apiGen), params);
+          } catch (err) {
+            if (this.isHttpStatusError(err, [401, 403])) {
+              this.connection.resetSession();
+              resetAndRetry = true;
+              return null;
+            }
+            throw err;
+          }
+        });
+      } catch (err) {
+        if (isAbortError(err)) {
+          throw err;
+        }
+        if (this.isHttpStatusError(err, [500, 502, 503, 504]) && attemptsLeft > 1) {
+          attemptsLeft--;
+          await this.sleepImpl(pollIntervalMs, this.signal);
+          pollIntervalMs = Math.min(pollIntervalMs * 1.5, 15_000);
+          continue;
+        }
+        throw err;
+      }
+
+      if (resetAndRetry || !jsResp) {
+        attemptsLeft--;
+        await this.sleepImpl(pollIntervalMs, this.signal);
+        pollIntervalMs = Math.min(pollIntervalMs * 1.5, 15_000);
+        continue;
+      }
+
       if (jsResp.errorCode) {
         const error = String(jsResp.errorCode);
-        if (error === api.API_ERROR_SOA_403 || error === api.API_ERROR_INVALID_TOKEN) {
-          await this.connection.validateSession(vin);
+        if (this.isSessionRetryError(error)) {
           attemptsLeft--;
+          await this.sleepImpl(pollIntervalMs, this.signal);
           continue;
         }
         throw new RemoteServiceFailure(`Remote service request failed: ${error}`);
@@ -780,12 +933,56 @@ export class Controller {
       throw new VehicleNotSupported('Active MySubaru Security Plus subscription required.');
     }
 
-    await this.connection.validateSession(upper);
-    const presets: Record<string, unknown>[] = [];
     const rawBucket = this.rawApiData.get(upper) ?? {};
     this.rawApiData.set(upper, rawBucket);
 
-    const subaruResp = await this.get(api.API_G2_FETCH_RES_SUBARU_PRESETS);
+    let subaruResp: Record<string, any> | null = null;
+    let userResp: Record<string, any> | null = null;
+    let triesLeft = 2;
+
+    while (triesLeft > 0) {
+      let retryAfterReset = false;
+      const [sResp, uResp] = await this.sessionLock.runExclusive(async () => {
+        try {
+          await this.connection.validateSession(upper);
+          const s = await this.get(api.API_G2_FETCH_RES_SUBARU_PRESETS);
+          if (!s.success) {
+            return [s, { success: false }] as const;
+          }
+          const u = await this.get(api.API_G2_FETCH_RES_USER_PRESETS);
+          return [s, u] as const;
+        } catch (err) {
+          if (this.isHttpStatusError(err, [401, 403]) && triesLeft > 1) {
+            this.connection.resetSession();
+            retryAfterReset = true;
+            return [null, null] as const;
+          }
+          throw err;
+        }
+      });
+      if (retryAfterReset) {
+        triesLeft--;
+        continue;
+      }
+      subaruResp = sResp;
+      userResp = uResp;
+
+      if (subaruResp?.success && userResp?.success) {
+        break;
+      }
+      const errCode = !subaruResp?.success ? subaruResp?.errorCode : userResp?.errorCode;
+      if (this.isSessionRetryError(errCode) && triesLeft > 1) {
+        triesLeft--;
+        continue;
+      }
+      break;
+    }
+
+    if (!subaruResp?.success || !userResp?.success) {
+      return false;
+    }
+
+    const presets: Record<string, unknown>[] = [];
     rawBucket.climatePresetSettings = subaruResp;
     const rawBuiltIn = Array.isArray(subaruResp.data) ? subaruResp.data : [];
     const isEv = this.getEvStatus(upper);
@@ -810,7 +1007,6 @@ export class Controller {
       }
     }
 
-    const userResp = await this.get(api.API_G2_FETCH_RES_USER_PRESETS);
     rawBucket.remoteEngineStartSettings = userResp;
     const userData = userResp.data;
     if (typeof userData === 'string' && userData.trim()) {
@@ -874,8 +1070,12 @@ export class Controller {
     const status: Record<string, unknown> = {};
 
     const rawOdo = data[api.API_ODOMETER];
-    if (rawOdo !== null && rawOdo !== undefined && !Number.isNaN(Number(rawOdo))) {
-      status[sc.ODOMETER] = Math.trunc(Number(rawOdo));
+    const odoNum =
+      typeof rawOdo === 'boolean' || (typeof rawOdo === 'string' && rawOdo.trim() === '')
+        ? Number.NaN
+        : Number(rawOdo);
+    if (rawOdo !== null && rawOdo !== undefined && Number.isFinite(odoNum)) {
+      status[sc.ODOMETER] = Math.trunc(odoNum);
     } else {
       status[sc.ODOMETER] = sc.BAD_ODOMETER;
     }
@@ -898,9 +1098,18 @@ export class Controller {
     status[sc.VEHICLE_STATE] = data[api.API_VEHICLE_STATE] || oldStatus[sc.VEHICLE_STATE] || null;
 
     if (this.hasTpms(vin)) {
-      const round1 = (rawVal: unknown, prev: unknown): number => {
-        const n = Number(rawVal || prev || 0);
-        return Number.isFinite(n) ? Math.round(n * 10) / 10 : 0;
+      const round1 = (rawVal: unknown, prev: unknown): number | null => {
+        if (
+          !isBadSensorValue(rawVal) &&
+          typeof rawVal !== 'boolean' &&
+          !(typeof rawVal === 'string' && rawVal.trim() === '')
+        ) {
+          const n = Number(rawVal);
+          if (Number.isFinite(n)) {
+            return Math.round(n * 10) / 10;
+          }
+        }
+        return typeof prev === 'number' && Number.isFinite(prev) ? prev : null;
       };
       status[sc.TIRE_PRESSURE_FL] = round1(data[api.API_TIRE_PRESSURE_FL], oldStatus[sc.TIRE_PRESSURE_FL]);
       status[sc.TIRE_PRESSURE_FR] = round1(data[api.API_TIRE_PRESSURE_FR], oldStatus[sc.TIRE_PRESSURE_FR]);

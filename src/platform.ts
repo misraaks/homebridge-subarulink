@@ -9,21 +9,38 @@ import {
 import {
   DiscoveredVehicle,
   formatLogError,
+  parseBoundedNumber,
   PLATFORM_NAME,
   PLUGIN_NAME,
   SubaruLinkConfig,
   sanitizeHapName,
 } from './settings';
+import { IncompleteCredentials, InvalidCredentials } from './subarulink';
+import { CommandQueue } from './commandQueue';
 import { SubaruClient } from './subaruClient';
 import { SubaruVehicleAccessory } from './platformAccessory';
+
+/** Default pause between one remote command finishing and the next being sent. */
+export const DEFAULT_COMMAND_GAP_SECONDS = 2;
+
+/**
+ * How long an idle queue waits before sending, so commands fired together by one
+ * HomeKit automation can be put in priority order (they arrive ms apart, in any order).
+ */
+export const DEFAULT_COMMAND_BATCH_WINDOW_MS = 500;
 
 export class SubaruLinkPlatform implements DynamicPlatformPlugin {
   public readonly Service: typeof Service;
   public readonly Characteristic: typeof Characteristic;
   public readonly accessories: PlatformAccessory[] = [];
   public bridge?: SubaruClient;
+  /** Serializes remote commands across all vehicles on the account. */
+  public readonly commandQueue: CommandQueue;
+  public readonly commandBatchWindowMs: number;
   private pollTimer?: NodeJS.Timeout;
   private wakeTimer?: NodeJS.Timeout;
+  private retryTimer?: NodeJS.Timeout;
+  private startupAttempt = 0;
   private isShuttingDown = false;
   private activeAccessories = new Map<string, SubaruVehicleAccessory>();
 
@@ -34,6 +51,29 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
   ) {
     this.Service = this.api.hap.Service;
     this.Characteristic = this.api.hap.Characteristic;
+
+    const gapSeconds = parseBoundedNumber(
+      this.config?.commandGapSeconds,
+      DEFAULT_COMMAND_GAP_SECONDS,
+      0,
+      30,
+    );
+    this.commandBatchWindowMs = parseBoundedNumber(
+      this.config?.commandBatchWindowMs,
+      DEFAULT_COMMAND_BATCH_WINDOW_MS,
+      0,
+      10_000,
+    );
+    this.commandQueue = new CommandQueue({
+      minGapMs: gapSeconds * 1000,
+      batchWindowMs: this.commandBatchWindowMs,
+      onQueued: (label, ahead) =>
+        this.log.info(
+          `${label} queued behind ${ahead} other command(s); it will be sent when they finish.`,
+        ),
+      onPrioritized: (label, overtaken) =>
+        this.log.info(`${label} goes first, ahead of ${overtaken.join(', ')}.`),
+    });
 
     if (!this.config || !this.config.username || !this.config.password || !this.config.pin) {
       this.log.warn(
@@ -58,6 +98,10 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
 
     this.api.on('shutdown', () => {
       this.isShuttingDown = true;
+      if (this.retryTimer) {
+        clearTimeout(this.retryTimer);
+        this.retryTimer = undefined;
+      }
       if (this.pollTimer) {
         clearInterval(this.pollTimer);
         this.pollTimer = undefined;
@@ -69,6 +113,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
       for (const handler of this.activeAccessories.values()) {
         handler.dispose();
       }
+      this.commandQueue.dispose();
       this.bridge?.stop().catch(() => {});
     });
   }
@@ -78,20 +123,59 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     this.accessories.push(accessory);
   }
 
+  private scheduleStartupRetry(): void {
+    if (this.isShuttingDown || this.retryTimer) {
+      return;
+    }
+    const delayMs = Math.min(300_000, 30_000 * 2 ** Math.min(this.startupAttempt, 4));
+    this.startupAttempt++;
+    this.log.warn(
+      `Retrying MySubaru connection in ${Math.round(delayMs / 1000)}s (attempt ${this.startupAttempt})...`,
+    );
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      this.initializePlatform().catch((err) => {
+        this.log.error(
+          `Unexpected error retrying SubaruLink initialization: ${formatLogError(err)}`,
+        );
+      });
+    }, delayMs);
+    this.retryTimer.unref?.();
+  }
+
   private async initializePlatform(): Promise<void> {
     if (this.isShuttingDown || !this.bridge) {
       return;
     }
 
-    const ready = await this.bridge.start();
-    if (!ready || this.isShuttingDown) {
+    const startRes =
+      typeof this.bridge.startDetailed === 'function'
+        ? await this.bridge.startDetailed()
+        : { ready: await this.bridge.start(), retryable: false };
+    if (!startRes.ready || this.isShuttingDown) {
+      if (startRes.retryable && !this.isShuttingDown) {
+        this.scheduleStartupRetry();
+      }
       return;
     }
 
-    const vehicles = await this.bridge.discoverVehicles();
+    let vehicles: DiscoveredVehicle[];
+    try {
+      vehicles = await this.bridge.discoverVehicles();
+    } catch (err) {
+      if (this.isShuttingDown) {
+        return;
+      }
+      this.log.error(`Failed to discover vehicles: ${formatLogError(err)}`);
+      if (!(err instanceof InvalidCredentials || err instanceof IncompleteCredentials)) {
+        this.scheduleStartupRetry();
+      }
+      return;
+    }
     if (this.isShuttingDown) {
       return;
     }
+    this.startupAttempt = 0;
     if (!vehicles.length) {
       this.log.warn('No vehicles were found on your MySubaru account.');
       return;
@@ -104,7 +188,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
 
     if (!targetVehicles.length) {
       this.log.warn(
-        `No matching active vehicles found (configured VIN: ${configuredVin || 'All'}). Falling back to all discovered vehicles.`,
+        `No matching active vehicles found (${configuredVin ? 'for the configured VIN' : 'with an active subscription'}). Falling back to all discovered vehicles.`,
       );
       targetVehicles.push(...vehicles);
     }
@@ -112,21 +196,22 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     const discoveredUuids = new Set<string>();
 
     for (const vehicle of targetVehicles) {
+      if (this.isShuttingDown) {
+        return;
+      }
       const uuid = this.api.hap.uuid.generate(`subarulink-${vehicle.vin}`);
       discoveredUuids.add(uuid);
 
       const existingAccessory = this.accessories.find((acc) => acc.UUID === uuid);
       if (existingAccessory) {
-        this.log.info(
-          `Restoring existing vehicle accessory: ${vehicle.name} (${vehicle.vin})`,
-        );
+        this.log.info(`Restoring existing vehicle accessory: ${vehicle.name}`);
         existingAccessory.context.vehicle = vehicle;
         const handler = new SubaruVehicleAccessory(this, existingAccessory, vehicle);
         this.activeAccessories.set(vehicle.vin, handler);
         this.api.updatePlatformAccessories([existingAccessory]);
       } else {
         this.log.info(
-          `Adding new vehicle accessory: ${vehicle.name} (${vehicle.model_year} ${vehicle.model_name} - ${vehicle.vin})`,
+          `Adding new vehicle accessory: ${vehicle.name} (${vehicle.model_year} ${vehicle.model_name})`,
         );
         const safeName = sanitizeHapName(vehicle.name, 'Subaru');
         const accessory = new this.api.platformAccessory(safeName, uuid);
@@ -163,7 +248,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
   }
 
   private setupPollingTimers(vehicles: DiscoveredVehicle[]): void {
-    const fetchMinutes = Math.max(5, this.config.fetchIntervalMinutes ?? 15);
+    const fetchMinutes = parseBoundedNumber(this.config.fetchIntervalMinutes, 15, 5, 1440);
     this.log.debug(
       `Scheduled non-waking MySubaru server cache poll every ${fetchMinutes} minutes.`,
     );
@@ -171,6 +256,9 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     this.pollTimer = setInterval(() => {
       void (async () => {
         for (const v of vehicles) {
+          if (this.isShuttingDown) {
+            return;
+          }
           const handler = this.activeAccessories.get(v.vin);
           if (handler) {
             await handler.refreshTelemetry({ wake: false, force: false });
@@ -180,18 +268,23 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     }, fetchMinutes * 60 * 1000);
     this.pollTimer.unref?.();
 
-    const updateMinutes = this.config.updateIntervalMinutes ?? 0;
-    if (updateMinutes > 0) {
+    const updateMinutes = parseBoundedNumber(this.config.updateIntervalMinutes, 0, 0, 10080);
+    const remoteVehicles = vehicles.filter((v) => v.has_remote);
+    if (updateMinutes > 0 && remoteVehicles.length > 0) {
       const safeUpdateMinutes = Math.max(60, updateMinutes);
       this.log.warn(
         `Scheduled active vehicle DCM wake poll (Controller.update) every ${safeUpdateMinutes} minutes. Monitor your 12V battery if the car sits undriven for several days.`,
       );
       this.wakeTimer = setInterval(() => {
         void (async () => {
-          for (const v of vehicles) {
+          for (const v of remoteVehicles) {
+            if (this.isShuttingDown) {
+              return;
+            }
             const handler = this.activeAccessories.get(v.vin);
             if (handler) {
-              await handler.refreshTelemetry({ wake: true, force: true });
+              handler.requestWake();
+              await handler.whenWakeIdle();
             }
           }
         })();

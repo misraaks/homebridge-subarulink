@@ -90,86 +90,91 @@ async function main() {
   }
 
   const { SubaruClient } = require('../dist/subaruClient.js');
-
-  console.log('==========================================================');
-  console.log('  Homebridge SubaruLink - Interactive Setup & 2FA Helper  ');
-  console.log('==========================================================\n');
-
-  const storagePath = resolveStorageDir(process.argv.slice(2));
-  const defaultCfgPath = path.join(storagePath, 'subarulink', 'subarulink.cfg');
-
-  const promptHint = fs.existsSync(defaultCfgPath)
-    ? `Enter path to an existing subarulink.cfg [press Enter to use ${defaultCfgPath}, or type 'manual']: `
-    : 'If you have an existing subarulink.cfg file, enter its path to import (or press Enter to enter details manually): ';
-
-  const rawCfgInput = await ask(promptHint);
-  let existingCfgPath = '';
-  if (rawCfgInput.toLowerCase() === 'manual') {
-    existingCfgPath = '';
-  } else if (rawCfgInput) {
-    existingCfgPath = expandHome(rawCfgInput);
-  } else if (fs.existsSync(defaultCfgPath)) {
-    existingCfgPath = defaultCfgPath;
-  }
-
-  let username = '';
-  let password = '';
-  let pin = '';
-  let country = 'USA';
-  let deviceId = Math.floor(Date.now() / 1000);
-  let deviceName = 'homebridge-subarulink';
-  let defaultVin = '';
-
-  if (existingCfgPath && fs.existsSync(existingCfgPath)) {
-    const raw = JSON.parse(fs.readFileSync(existingCfgPath, 'utf8'));
-    username = raw.username || '';
-    password = raw.password || '';
-    pin = String(raw.pin || '');
-    country = (raw.country || 'USA').toUpperCase();
-    deviceId = Number(raw.device_id || deviceId);
-    deviceName = raw.device_name || deviceName;
-    defaultVin = raw.default_vin || raw.default || '';
-    console.log(`\nImported configuration from ${existingCfgPath}!`);
-    console.log(`Preserved registered deviceId: ${deviceId} (device_name: ${deviceName})`);
-    if (!username) {
-      username = await ask('MySubaru Username (email): ');
-    }
-    if (!password) {
-      password = await ask('MySubaru Password: ');
-    }
-    if (!pin) {
-      pin = await ask('MySubaru 4-digit PIN: ');
-    }
-  } else {
-    if (existingCfgPath) {
-      console.log(`Config file not found at "${existingCfgPath}". Proceeding with manual entry.\n`);
-    }
-    username = await ask('MySubaru Username (email): ');
-    password = await ask('MySubaru Password: ');
-    pin = await ask('MySubaru 4-digit PIN: ');
-    const countryInput = await ask('Country (USA or CAN) [default: USA]: ');
-    if (countryInput) {
-      country = countryInput.toUpperCase();
-    }
-  }
-
-  const client = new SubaruClient(
-    createConsoleLogger(),
-    {
-      platform: 'SubaruLink',
-      name: 'SubaruLink',
-      username,
-      password,
-      pin,
-      country: country === 'CAN' ? 'CAN' : 'USA',
-      deviceId,
-      deviceName,
-      vin: defaultVin,
-    },
-    storagePath,
-  );
+  const { formatLogError } = require('../dist/settings.js');
+  let client;
 
   try {
+    console.log('==========================================================');
+    console.log('  Homebridge SubaruLink - Interactive Setup & 2FA Helper  ');
+    console.log('==========================================================\n');
+
+    const storagePath = resolveStorageDir(process.argv.slice(2));
+    const defaultCfgPath = path.join(storagePath, 'subarulink', 'subarulink.cfg');
+
+    const promptHint = fs.existsSync(defaultCfgPath)
+      ? `Enter path to an existing subarulink.cfg [press Enter to use ${defaultCfgPath}, or type 'manual']: `
+      : 'If you have an existing subarulink.cfg file, enter its path to import (or press Enter to enter details manually): ';
+
+    const rawCfgInput = await ask(promptHint);
+    let existingCfgPath = '';
+    if (rawCfgInput.toLowerCase() === 'manual') {
+      existingCfgPath = '';
+    } else if (rawCfgInput) {
+      existingCfgPath = expandHome(rawCfgInput);
+    } else if (fs.existsSync(defaultCfgPath)) {
+      existingCfgPath = defaultCfgPath;
+    }
+
+    let username = '';
+    let password = '';
+    let pin = '';
+    let country = 'USA';
+    let deviceId = Math.floor(Date.now() / 1000);
+    let deviceName = 'homebridge-subarulink';
+    let defaultVin = '';
+
+    if (existingCfgPath && fs.existsSync(existingCfgPath)) {
+      const raw = JSON.parse(fs.readFileSync(existingCfgPath, 'utf8'));
+      username = raw.username || '';
+      password = raw.password || '';
+      pin = String(raw.pin || '');
+      country = (raw.country || 'USA').toUpperCase();
+      const parsedId = Number(raw.device_id);
+      if (Number.isInteger(parsedId) && parsedId > 0) {
+        deviceId = parsedId;
+      }
+      deviceName = raw.device_name || deviceName;
+      defaultVin = raw.default_vin || raw.default || '';
+      console.log(`\nImported configuration from ${existingCfgPath}!`);
+      console.log(`Preserved registered deviceId: ${deviceId} (device_name: ${deviceName})`);
+      if (!username) {
+        username = await ask('MySubaru Username (email): ');
+      }
+      if (!password) {
+        password = await ask('MySubaru Password: ');
+      }
+      if (!pin) {
+        pin = await ask('MySubaru 4-digit PIN: ');
+      }
+    } else {
+      if (existingCfgPath) {
+        console.log(`Config file not found at "${existingCfgPath}". Proceeding with manual entry.\n`);
+      }
+      username = await ask('MySubaru Username (email): ');
+      password = await ask('MySubaru Password: ');
+      pin = await ask('MySubaru 4-digit PIN: ');
+      const countryInput = await ask('Country (USA or CAN) [default: USA]: ');
+      if (countryInput) {
+        country = countryInput.toUpperCase();
+      }
+    }
+
+    client = new SubaruClient(
+      createConsoleLogger(),
+      {
+        platform: 'SubaruLink',
+        name: 'SubaruLink',
+        username,
+        password,
+        pin,
+        country: country === 'CAN' ? 'CAN' : 'USA',
+        deviceId,
+        deviceName,
+        vin: defaultVin,
+      },
+      storagePath,
+    );
+
     console.log('\nConnecting to MySubaru API...');
     const initRes = await client.initialize();
 
@@ -209,16 +214,20 @@ async function main() {
 
     console.log('\n==========================================================');
     console.log('Use these values in your Homebridge SubaruLink settings:');
-    console.log(`  "deviceId": ${deviceId}`);
+    console.log(`  "deviceId": ${initRes.deviceId}`);
     console.log(`  "deviceName": "${deviceName}"`);
     console.log('==========================================================\n');
   } catch (err) {
-    console.error('\nError during setup:', err.message);
+    console.error('\nError during setup:', formatLogError(err));
     process.exitCode = 1;
   } finally {
-    await client.stop().catch(() => {});
+    await client?.stop().catch(() => {});
     rl.close();
   }
 }
 
-main();
+main().catch((err) => {
+  console.error('\nFatal setup error:', err instanceof Error ? err.message : String(err));
+  process.exitCode = 1;
+  rl.close();
+});

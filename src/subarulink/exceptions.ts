@@ -24,3 +24,5 @@ export class PINLockoutProtect extends SubaruException {}
 export class VehicleNotSupported extends SubaruException {}
 
 export class RemoteServiceFailure extends SubaruException {}
+
+export class TwoFactorAcceptedPendingPropagation extends SubaruException {}

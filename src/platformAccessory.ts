@@ -1,6 +1,28 @@
 import { CharacteristicValue, PlatformAccessory, Service } from 'homebridge';
+import { IntentOutcome, IntentRunner } from './intentRunner';
 import { SubaruLinkPlatform } from './platform';
-import { DiscoveredVehicle, formatLogError, sanitizeHapName } from './settings';
+import {
+  DiscoveredVehicle,
+  formatLogError,
+  parseBoundedNumber,
+  sanitizeHapName,
+  SubaruRemoteCommand,
+} from './settings';
+
+type LockIntent = 'lock' | 'unlock';
+type EngineIntent = { kind: 'start'; preset: string } | { kind: 'stop' };
+
+/** Momentary buttons flip back to Off after this delay. */
+const MOMENTARY_RESET_MS = 1000;
+
+/**
+ * Queue priority per command (higher is sent first among waiting commands).
+ * Remote start locks the car, so it must run before a queued unlock; otherwise
+ * "start + unlock" would leave the car locked.
+ */
+const COMMAND_PRIORITY: Partial<Record<SubaruRemoteCommand, number>> = {
+  remote_start: 10,
+};
 
 const DOOR_SENSOR_DEFS = [
   { key: 'front_left_door', label: 'Front Left Door' },
@@ -21,21 +43,32 @@ const WINDOW_SENSOR_LABELS: Record<string, string> = {
 
 /**
  * Represents a single Subaru vehicle in HomeKit with support for:
- * - Door Lock Mechanism (`lock` / `unlock` with configurable door mode + telemetry lock sync)
- * - Primary Remote Start & Stop Switch (`remote_start` with default preset / `remote_stop`)
- * - Additional Climate Preset Switches (`remote_start` with specific preset / `remote_stop`)
- * - Optional Tailgate Unlock Switch (`unlock` with `TAILGATE_DOOR`)
+ * - Stateful Door Lock Mechanism (`lock` / `unlock` + telemetry sync), or opt-in
+ *   stateless Lock Doors / Unlock Doors momentary buttons (`useStatelessButtons`)
+ * - Stateful Remote Start / Stop climate preset switches, or opt-in stateless
+ *   Remote Start buttons + Stop Engine button (`useStatelessButtons`)
+ * - Optional Tailgate Unlock button (`unlock` with `TAILGATE_DOOR`)
  * - Optional Flash Lights Switch (`lights` / `lights_stop`)
  * - Optional Panic Horn Switch (`horn` / `horn_stop`)
- * - Optional Force Vehicle Wake & Poll Switch (`update` + `fetch`)
- * - Optional PHEV Charge Start Switch (`charge_start`)
+ * - Optional Force Vehicle Wake & Poll button (`update` + `fetch`)
+ * - Optional PHEV Charge Start button (`charge_start`)
  * - EV Battery Service (for Crosstrek PHEV / EV models)
  * - Door, Trunk, Hood & Power Window / Sunroof Contact Sensors
  * - Optional Exterior Temperature Sensor (if reported by vehicle/API in °C)
+ *
+ * Every remote command is fire-and-forget: HomeKit `onSet` handlers return
+ * immediately and the command runs in the background through an
+ * {@link IntentRunner} and the account-wide {@link CommandQueue}. Repeated writes
+ * for a command already in flight are dropped, so a slow MySubaru round trip
+ * can never turn into duplicate commands.
  */
 export class SubaruVehicleAccessory {
+  private readonly statelessButtons: boolean;
   private lockService?: Service;
+  private lockButton?: Service;
+  private unlockButton?: Service;
   private primaryResSwitch?: Service;
+  private stopEngineButton?: Service;
   private presetSwitches = new Map<string, Service>();
   private tailgateSwitch?: Service;
   private lightsSwitch?: Service;
@@ -46,17 +79,31 @@ export class SubaruVehicleAccessory {
   private tempSensorService?: Service;
   private contactSensors = new Map<string, Service>();
 
-  // Internal states
+  // Command runners
+  private readonly lockRunner: IntentRunner<LockIntent>;
+  private readonly engineRunner: IntentRunner<EngineIntent>;
+  private readonly lightsRunner: IntentRunner<boolean>;
+  private readonly hornRunner: IntentRunner<boolean>;
+  private readonly tailgateRunner: IntentRunner<true>;
+  private readonly evChargeRunner: IntentRunner<true>;
+  private readonly wakeRunner: IntentRunner<true>;
+
+  // Internal states (used in stateful mode and for lights/horn/timers)
   private lockTargetState: number;
   private lockCurrentState: number;
-  private lockCommandInFlight = false;
+  private lockStateVersion = 0;
   private engineRunning = false;
   private activePreset: string | null = null;
   private engineTimer?: NodeJS.Timeout;
+  private pendingStopTimer?: NodeJS.Timeout;
   private lightsTimer?: NodeJS.Timeout;
+  private hornTimer?: NodeJS.Timeout;
+  private momentaryTimers = new Map<Service, NodeJS.Timeout>();
   private lightsActive = false;
   private hornActive = false;
-  private isRefreshing = false;
+  private activeRefreshes = 0;
+  private refreshSeq = 0;
+  private appliedRefreshSeq = 0;
   private consecutiveRefreshFailures = 0;
 
   constructor(
@@ -65,9 +112,107 @@ export class SubaruVehicleAccessory {
     private readonly vehicle: DiscoveredVehicle,
   ) {
     const { Service, Characteristic } = this.platform;
+    this.statelessButtons = Boolean(this.platform.config.useStatelessButtons);
 
     this.lockTargetState = Characteristic.LockTargetState.SECURED;
     this.lockCurrentState = Characteristic.LockCurrentState.SECURED;
+
+    const onCallbackError = (err: unknown) =>
+      this.platform.log.error(
+        `[${this.vehicle.name}] Internal state update failed: ${formatLogError(err)}`,
+      );
+
+    this.lockRunner = new IntentRunner<LockIntent>({
+      execute: (intent) =>
+        intent === 'lock'
+          ? this.sendSimpleCommand('lock')
+          : this.sendSimpleCommand('unlock', { door: this.unlockMode() }),
+      onSuccess: (intent) => this.onLockSucceeded(intent),
+      onFailure: (intent, err) => this.onLockFailed(intent, err),
+      onCallbackError,
+    });
+
+    this.engineRunner = new IntentRunner<EngineIntent>({
+      execute: (intent) =>
+        intent.kind === 'start'
+          ? this.sendSimpleCommand('remote_start', { preset: intent.preset })
+          : this.sendSimpleCommand('remote_stop'),
+      onSuccess: (intent) => this.onEngineSucceeded(intent),
+      onFailure: (intent, err) => this.onEngineFailed(intent, err),
+      isSame: (a, b) =>
+        a.kind === b.kind && (a.kind === 'stop' || a.preset === (b as { preset: string }).preset),
+      onCallbackError,
+    });
+
+    this.lightsRunner = new IntentRunner<boolean>({
+      execute: (on) => this.sendSimpleCommand(on ? 'lights' : 'lights_stop'),
+      onSuccess: (on) => this.onLightsSucceeded(on),
+      onFailure: (on, err) => {
+        this.platform.log.error(
+          `[${this.vehicle.name}] ${on ? 'lights' : 'lights_stop'} command failed: ${formatLogError(err)}`,
+        );
+        this.lightsSwitch?.updateCharacteristic(Characteristic.On, this.lightsDisplayState());
+      },
+      onCallbackError,
+    });
+
+    this.hornRunner = new IntentRunner<boolean>({
+      execute: (on) => this.sendSimpleCommand(on ? 'horn' : 'horn_stop'),
+      onSuccess: (on) => this.onHornSucceeded(on),
+      onFailure: (on, err) => {
+        this.platform.log.error(
+          `[${this.vehicle.name}] ${on ? 'horn' : 'horn_stop'} command failed: ${formatLogError(err)}`,
+        );
+        this.hornSwitch?.updateCharacteristic(Characteristic.On, this.hornDisplayState());
+      },
+      onCallbackError,
+    });
+
+    this.tailgateRunner = new IntentRunner<true>({
+      execute: () => this.sendSimpleCommand('unlock', { door: 'TAILGATE_DOOR' }),
+      onSuccess: () => {
+        this.platform.log.info(`[${this.vehicle.name}] Tailgate unlocked.`);
+        if (this.statelessButtons || !this.lockService) {
+          return;
+        }
+        this.lockStateVersion++;
+        this.lockCurrentState = Characteristic.LockCurrentState.UNSECURED;
+        this.lockService.updateCharacteristic(
+          Characteristic.LockCurrentState,
+          this.lockCurrentState,
+        );
+        if (!this.lockRunner.busy) {
+          this.lockTargetState = Characteristic.LockTargetState.UNSECURED;
+          this.lockService.updateCharacteristic(
+            Characteristic.LockTargetState,
+            this.lockTargetState,
+          );
+        }
+      },
+      onFailure: (_i, err) =>
+        this.platform.log.error(`[${this.vehicle.name}] Tailgate unlock failed: ${formatLogError(err)}`),
+      onCallbackError,
+    });
+
+    this.evChargeRunner = new IntentRunner<true>({
+      execute: () => this.sendSimpleCommand('charge_start'),
+      onSuccess: () => this.platform.log.info(`[${this.vehicle.name}] EV charging started.`),
+      onFailure: (_i, err) =>
+        this.platform.log.error(`[${this.vehicle.name}] EV charge_start failed: ${formatLogError(err)}`),
+      onCallbackError,
+    });
+
+    this.wakeRunner = new IntentRunner<true>({
+      // Waking the car is a remote command too, so it waits its turn in the queue.
+      // refreshTelemetry logs its own failures and never throws.
+      execute: () =>
+        this.platform.commandQueue.run(`[${this.vehicle.name}] vehicle wake/poll`, () =>
+          this.refreshTelemetry({ wake: true, force: true }),
+        ),
+      onSuccess: () => undefined,
+      onFailure: () => undefined,
+      onCallbackError,
+    });
 
     // 1. Accessory Information
     this.accessory
@@ -81,32 +226,82 @@ export class SubaruVehicleAccessory {
       .setCharacteristic(Characteristic.SerialNumber, this.vehicle.vin)
       .setCharacteristic(Characteristic.FirmwareRevision, this.vehicle.api_gen);
 
-    // 2. Door Lock Service (if vehicle has remote capability)
-    if (this.vehicle.has_remote) {
-      const lockName = sanitizeHapName(`${this.vehicle.name} Doors`);
-      this.lockService =
-        this.accessory.getServiceById(Service.LockMechanism, 'lock-doors') ||
-        this.accessory.getService(Service.LockMechanism) ||
-        this.accessory.addService(Service.LockMechanism, lockName, 'lock-doors');
+    // 2. Door Lock Service (stateful LockMechanism or opt-in stateless Lock/Unlock buttons)
+    if (this.statelessButtons) {
+      for (const svc of [...this.accessory.services]) {
+        if (svc.UUID === Service.LockMechanism.UUID) {
+          this.accessory.removeService(svc);
+        }
+      }
+      this.lockService = undefined;
+      if (this.vehicle.has_remote) {
+        this.lockButton = this.getOrAddService(
+          Service.Switch,
+          `${this.vehicle.name} Lock Doors`,
+          'button-lock',
+        );
+        this.lockButton
+          .updateCharacteristic(Characteristic.On, false)
+          .getCharacteristic(Characteristic.On)
+          .onGet(() => false)
+          .onSet((val) =>
+            this.pressButton(val, this.lockButton, 'lock', () => this.lockRunner.request('lock')),
+          );
 
-      this.configureServiceName(this.lockService, lockName);
-
-      this.lockService
-        .getCharacteristic(Characteristic.LockCurrentState)
-        .onGet(() => this.lockCurrentState);
-
-      this.lockService
-        .getCharacteristic(Characteristic.LockTargetState)
-        .onGet(() => this.lockTargetState)
-        .onSet(this.handleLockTargetSet.bind(this));
+        this.unlockButton = this.getOrAddService(
+          Service.Switch,
+          `${this.vehicle.name} Unlock Doors`,
+          'button-unlock',
+        );
+        this.unlockButton
+          .updateCharacteristic(Characteristic.On, false)
+          .getCharacteristic(Characteristic.On)
+          .onGet(() => false)
+          .onSet((val) =>
+            this.pressButton(val, this.unlockButton, 'unlock', () =>
+              this.lockRunner.request('unlock'),
+            ),
+          );
+      } else {
+        this.removeServiceIfPresent(Service.Switch, 'button-lock');
+        this.removeServiceIfPresent(Service.Switch, 'button-unlock');
+      }
     } else {
-      this.removeServiceIfPresent(Service.LockMechanism, 'lock-doors');
+      this.removeServiceIfPresent(Service.Switch, 'button-lock');
+      this.removeServiceIfPresent(Service.Switch, 'button-unlock');
+      if (this.vehicle.has_remote) {
+        const lockName = sanitizeHapName(`${this.vehicle.name} Doors`);
+        this.lockService =
+          this.accessory.getServiceById(Service.LockMechanism, 'lock-doors') ||
+          this.accessory.getService(Service.LockMechanism) ||
+          this.accessory.addService(Service.LockMechanism, lockName, 'lock-doors');
+
+        this.configureServiceName(this.lockService, lockName);
+
+        this.lockService
+          .updateCharacteristic(Characteristic.LockCurrentState, this.lockCurrentState)
+          .getCharacteristic(Characteristic.LockCurrentState)
+          .onGet(() => this.lockCurrentState);
+
+        this.lockService
+          .updateCharacteristic(Characteristic.LockTargetState, this.lockTargetState)
+          .getCharacteristic(Characteristic.LockTargetState)
+          .onGet(() => this.lockTargetState)
+          .onSet(this.handleLockTargetSet.bind(this));
+      } else {
+        for (const svc of [...this.accessory.services]) {
+          if (svc.UUID === Service.LockMechanism.UUID) {
+            this.accessory.removeService(svc);
+          }
+        }
+      }
     }
 
     // 3. Remote Engine / Climate Start Switches (if vehicle has RES or is EV)
     const activePresetSubtypes = new Set<string>();
     if (this.vehicle.has_res || this.vehicle.is_ev) {
-      const defaultPreset = (this.platform.config.defaultPreset || 'Full Heat').trim() || 'Full Heat';
+      const defaultPreset =
+        (this.platform.config.defaultPreset || 'Full Heat').trim() || 'Full Heat';
       const primaryName = sanitizeHapName(`${this.vehicle.name} Remote Start - ${defaultPreset}`);
       activePresetSubtypes.add('remote-start-primary');
 
@@ -115,14 +310,44 @@ export class SubaruVehicleAccessory {
         primaryName,
         'remote-start-primary',
       );
-      this.primaryResSwitch
-        .getCharacteristic(Characteristic.On)
-        .onGet(() => this.engineRunning && this.activePreset === defaultPreset)
-        .onSet((val) => this.handleRemoteStartSet(defaultPreset, val));
+      if (this.statelessButtons) {
+        this.primaryResSwitch
+          .updateCharacteristic(Characteristic.On, false)
+          .getCharacteristic(Characteristic.On)
+          .onGet(() => false)
+          .onSet((val) => this.pressStart(val, this.primaryResSwitch!, defaultPreset));
+
+        this.stopEngineButton = this.getOrAddService(
+          Service.Switch,
+          `${this.vehicle.name} Stop Engine`,
+          'button-remote-stop',
+        );
+        this.stopEngineButton
+          .updateCharacteristic(Characteristic.On, false)
+          .getCharacteristic(Characteristic.On)
+          .onGet(() => false)
+          .onSet((val) =>
+            this.pressButton(val, this.stopEngineButton, 'remote stop', () =>
+              this.engineRunner.request({ kind: 'stop' }),
+            ),
+          );
+      } else {
+        this.removeServiceIfPresent(Service.Switch, 'button-remote-stop');
+        this.primaryResSwitch
+          .updateCharacteristic(Characteristic.On, false)
+          .getCharacteristic(Characteristic.On)
+          .onGet(() => this.isPresetOn(defaultPreset))
+          .onSet((val) => this.handleRemoteStartSet(defaultPreset, val));
+      }
 
       // Additional Preset Switches
-      const extraPresets = this.platform.config.additionalPresets || [];
+      const extraPresets = Array.isArray(this.platform.config.additionalPresets)
+        ? this.platform.config.additionalPresets
+        : [];
       for (const preset of extraPresets) {
+        if (typeof preset !== 'string') {
+          continue;
+        }
         const cleanPreset = preset.trim();
         if (!cleanPreset || cleanPreset.toLowerCase() === defaultPreset.toLowerCase()) {
           continue;
@@ -142,13 +367,24 @@ export class SubaruVehicleAccessory {
 
         const switchName = sanitizeHapName(`${this.vehicle.name} Start - ${cleanPreset}`);
         const svc = this.getOrAddService(Service.Switch, switchName, subType);
-        svc
-          .getCharacteristic(Characteristic.On)
-          .onGet(() => this.engineRunning && this.activePreset === cleanPreset)
-          .onSet((val) => this.handleRemoteStartSet(cleanPreset, val));
+        if (this.statelessButtons) {
+          svc
+            .updateCharacteristic(Characteristic.On, false)
+            .getCharacteristic(Characteristic.On)
+            .onGet(() => false)
+            .onSet((val) => this.pressStart(val, svc, cleanPreset));
+        } else {
+          svc
+            .updateCharacteristic(Characteristic.On, false)
+            .getCharacteristic(Characteristic.On)
+            .onGet(() => this.isPresetOn(cleanPreset))
+            .onSet((val) => this.handleRemoteStartSet(cleanPreset, val));
+        }
 
         this.presetSwitches.set(cleanPreset, svc);
       }
+    } else {
+      this.removeServiceIfPresent(Service.Switch, 'button-remote-stop');
     }
 
     // Prune any stale cached remote-start switches no longer configured
@@ -167,6 +403,7 @@ export class SubaruVehicleAccessory {
       const name = `${this.vehicle.name} Unlock Tailgate`;
       this.tailgateSwitch = this.getOrAddService(Service.Switch, name, 'unlock-tailgate');
       this.tailgateSwitch
+        .updateCharacteristic(Characteristic.On, false)
         .getCharacteristic(Characteristic.On)
         .onGet(() => false)
         .onSet(this.handleTailgateUnlock.bind(this));
@@ -179,8 +416,9 @@ export class SubaruVehicleAccessory {
       const name = `${this.vehicle.name} Flash Lights`;
       this.lightsSwitch = this.getOrAddService(Service.Switch, name, 'flash-lights');
       this.lightsSwitch
+        .updateCharacteristic(Characteristic.On, this.lightsDisplayState())
         .getCharacteristic(Characteristic.On)
-        .onGet(() => this.lightsActive)
+        .onGet(() => this.lightsDisplayState())
         .onSet(this.handleLightsSet.bind(this));
     } else {
       this.removeServiceIfPresent(Service.Switch, 'flash-lights');
@@ -191,18 +429,20 @@ export class SubaruVehicleAccessory {
       const name = `${this.vehicle.name} Horn`;
       this.hornSwitch = this.getOrAddService(Service.Switch, name, 'panic-horn');
       this.hornSwitch
+        .updateCharacteristic(Characteristic.On, this.hornDisplayState())
         .getCharacteristic(Characteristic.On)
-        .onGet(() => this.hornActive)
+        .onGet(() => this.hornDisplayState())
         .onSet(this.handleHornSet.bind(this));
     } else {
       this.removeServiceIfPresent(Service.Switch, 'panic-horn');
     }
 
-    // 7. Optional Force Wake / Poll Switch (`Controller.update`)
+    // 7. Optional Force Wake / Poll Switch
     if (this.vehicle.has_remote && (this.platform.config.exposeLocateSwitch ?? true)) {
       const name = `${this.vehicle.name} Refresh Vehicle Status`;
       this.locateSwitch = this.getOrAddService(Service.Switch, name, 'force-wake-poll');
       this.locateSwitch
+        .updateCharacteristic(Characteristic.On, false)
         .getCharacteristic(Characteristic.On)
         .onGet(() => false)
         .onSet(this.handleForceWakePoll.bind(this));
@@ -215,6 +455,7 @@ export class SubaruVehicleAccessory {
       const chargeName = `${this.vehicle.name} EV Charge`;
       this.evChargeSwitch = this.getOrAddService(Service.Switch, chargeName, 'ev-charge-start');
       this.evChargeSwitch
+        .updateCharacteristic(Characteristic.On, false)
         .getCharacteristic(Characteristic.On)
         .onGet(() => false)
         .onSet(this.handleEvChargeStart.bind(this));
@@ -264,10 +505,29 @@ export class SubaruVehicleAccessory {
       clearTimeout(this.engineTimer);
       this.engineTimer = undefined;
     }
+    if (this.pendingStopTimer) {
+      clearTimeout(this.pendingStopTimer);
+      this.pendingStopTimer = undefined;
+    }
     if (this.lightsTimer) {
       clearTimeout(this.lightsTimer);
       this.lightsTimer = undefined;
     }
+    if (this.hornTimer) {
+      clearTimeout(this.hornTimer);
+      this.hornTimer = undefined;
+    }
+    for (const timer of this.momentaryTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.momentaryTimers.clear();
+    this.lockRunner.dispose();
+    this.engineRunner.dispose();
+    this.lightsRunner.dispose();
+    this.hornRunner.dispose();
+    this.tailgateRunner.dispose();
+    this.evChargeRunner.dispose();
+    this.wakeRunner.dispose();
   }
 
   private getOrAddService(serviceClass: any, displayName: string, subType: string): Service {
@@ -296,298 +556,383 @@ export class SubaruVehicleAccessory {
     }
   }
 
-  private async handleLockTargetSet(value: CharacteristicValue): Promise<void> {
-    const { Characteristic } = this.platform;
-    const targetSecured = value === Characteristic.LockTargetState.SECURED;
-    this.lockTargetState = Number(value);
-    this.lockCommandInFlight = true;
-
-    try {
-      const bridge = this.platform.bridge;
-      if (!bridge) {
-        throw new this.platform.api.hap.HapStatusError(
-          this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
-        );
-      }
-      if (targetSecured) {
-        this.platform.log.debug(`[${this.vehicle.name}] Sending remote LOCK command...`);
-        const ok = await bridge.executeCommand(this.vehicle.vin, 'lock');
-        if (ok) {
-          this.lockCurrentState = Characteristic.LockCurrentState.SECURED;
-          this.lockService?.updateCharacteristic(
-            Characteristic.LockCurrentState,
-            this.lockCurrentState,
-          );
-          this.platform.log.info(`[${this.vehicle.name}] Vehicle locked.`);
-        } else {
-          throw new this.platform.api.hap.HapStatusError(
-            this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
-          );
-        }
-      } else {
-        const unlockMode = this.platform.config.unlockMode || 'ALL_DOORS';
-        this.platform.log.debug(
-          `[${this.vehicle.name}] Sending remote UNLOCK (${unlockMode}) command...`,
-        );
-        const ok = await bridge.executeCommand(this.vehicle.vin, 'unlock', {
-          door: unlockMode,
-        });
-        if (ok) {
-          this.lockCurrentState = Characteristic.LockCurrentState.UNSECURED;
-          this.lockService?.updateCharacteristic(
-            Characteristic.LockCurrentState,
-            this.lockCurrentState,
-          );
-          this.platform.log.info(`[${this.vehicle.name}] Vehicle unlocked (${unlockMode}).`);
-        } else {
-          throw new this.platform.api.hap.HapStatusError(
-            this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
-          );
-        }
-      }
-    } catch (err) {
-      if (err instanceof this.platform.api.hap.HapStatusError) {
-        throw err;
-      }
-      this.platform.log.error(`[${this.vehicle.name}] Lock/unlock command failed: ${formatLogError(err)}`);
-      throw new this.platform.api.hap.HapStatusError(
-        this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
-      );
-    } finally {
-      this.lockCommandInFlight = false;
+  /**
+   * Sends the command through the account-wide queue (one MySubaru command at a
+   * time, with a pause between them); throws if MySubaru did not confirm it.
+   */
+  private async sendSimpleCommand(
+    command: SubaruRemoteCommand,
+    args: Record<string, unknown> = {},
+  ): Promise<void> {
+    const bridge = this.platform.bridge;
+    if (!bridge) {
+      throw new Error('MySubaru client is not initialized');
+    }
+    const label = `[${this.vehicle.name}] ${command}`;
+    const ok = await this.platform.commandQueue.run(
+      label,
+      () => {
+        this.platform.log.info(`[${this.vehicle.name}] Sending ${command} command...`);
+        return bridge.executeCommand(this.vehicle.vin, command, args);
+      },
+      { priority: COMMAND_PRIORITY[command] ?? 0 },
+    );
+    if (!ok) {
+      throw new Error(`MySubaru did not confirm the ${command} command`);
     }
   }
 
-  private async handleRemoteStartSet(
-    presetName: string,
-    value: CharacteristicValue,
-  ): Promise<void> {
+  private logOutcome(outcome: IntentOutcome, label: string): void {
+    if (outcome === 'duplicate') {
+      this.platform.log.info(
+        `[${this.vehicle.name}] Ignoring repeated ${label} request; one is already in progress.`,
+      );
+    } else if (outcome === 'queued') {
+      this.platform.log.info(
+        `[${this.vehicle.name}] ${label} queued; it will run when the current command finishes.`,
+      );
+    }
+  }
+
+  private unlockMode(): string {
+    return this.platform.config.unlockMode || 'ALL_DOORS';
+  }
+
+  // ---- Door lock ---------------------------------------------------------
+
+  /** HomeKit write handler: returns immediately; the command runs in the background. */
+  private handleLockTargetSet(value: CharacteristicValue): void {
+    const { Characteristic } = this.platform;
+    const target = Number(value);
+    this.lockStateVersion++;
+    this.lockTargetState = target;
+    const intent: LockIntent = target === Characteristic.LockTargetState.SECURED ? 'lock' : 'unlock';
+    this.logOutcome(this.lockRunner.request(intent), intent);
+  }
+
+  private onLockSucceeded(intent: LockIntent): void {
+    const secured = intent === 'lock';
+    const mode = secured ? '' : ` (${this.unlockMode()})`;
+    this.platform.log.info(
+      `[${this.vehicle.name}] Vehicle ${secured ? 'locked' : 'unlocked'}${mode}.`,
+    );
+    if (this.statelessButtons || !this.lockService) {
+      return;
+    }
+    this.lockStateVersion++;
+    const { Characteristic } = this.platform;
+    this.lockCurrentState = secured
+      ? Characteristic.LockCurrentState.SECURED
+      : Characteristic.LockCurrentState.UNSECURED;
+    this.lockService.updateCharacteristic(Characteristic.LockCurrentState, this.lockCurrentState);
+    if (!this.lockRunner.busy) {
+      this.lockTargetState = secured
+        ? Characteristic.LockTargetState.SECURED
+        : Characteristic.LockTargetState.UNSECURED;
+      this.lockService.updateCharacteristic(Characteristic.LockTargetState, this.lockTargetState);
+    }
+  }
+
+  private onLockFailed(intent: LockIntent, err: unknown): void {
+    const label = intent === 'lock' ? 'Lock' : 'Unlock';
+    this.platform.log.error(`[${this.vehicle.name}] ${label} command failed: ${formatLogError(err)}`);
+    if (this.statelessButtons || !this.lockService || this.lockRunner.busy) {
+      return;
+    }
+    const { Characteristic } = this.platform;
+    // Roll the target back to the last confirmed state so HomeKit stops showing "Locking…/Unlocking…".
+    this.lockTargetState =
+      this.lockCurrentState === Characteristic.LockCurrentState.UNSECURED
+        ? Characteristic.LockTargetState.UNSECURED
+        : Characteristic.LockTargetState.SECURED;
+    this.lockService.updateCharacteristic(Characteristic.LockTargetState, this.lockTargetState);
+    // The car may still have acted (e.g. MySubaru timed out confirming), so resync from telemetry.
+    void this.refreshTelemetry({ force: true });
+  }
+
+  // ---- Remote engine start / stop ---------------------------------------
+
+  /** HomeKit write handler (stateful switches): returns immediately; runs in background. */
+  private handleRemoteStartSet(presetName: string, value: CharacteristicValue): void {
     const turnOn = Boolean(value);
-
-    try {
-      const bridge = this.platform.bridge;
-      if (!bridge) {
-        throw new this.platform.api.hap.HapStatusError(
-          this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
-        );
+    if (!turnOn && !this.isPresetOn(presetName)) {
+      return;
+    }
+    if (turnOn) {
+      if (this.pendingStopTimer) {
+        clearTimeout(this.pendingStopTimer);
+        this.pendingStopTimer = undefined;
       }
-      if (turnOn) {
-        this.platform.log.debug(
-          `[${this.vehicle.name}] Sending REMOTE START command with preset "${presetName}"...`,
-        );
-        const ok = await bridge.executeCommand(
-          this.vehicle.vin,
-          'remote_start',
-          { preset: presetName },
-        );
-
-        if (!ok) {
-          this.syncRemoteStartSwitches();
-          throw new this.platform.api.hap.HapStatusError(
-            this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
-          );
-        }
-
-        this.engineRunning = true;
-        this.activePreset = presetName;
-        this.syncRemoteStartSwitches();
-
-        const runMinutes = Math.max(
-          1,
-          Math.min(20, this.platform.config.engineRunDurationMinutes ?? 10),
-        );
-        if (this.engineTimer) {
-          clearTimeout(this.engineTimer);
-        }
-        this.engineTimer = setTimeout(() => {
-          this.platform.log.debug(
-            `[${this.vehicle.name}] Remote start ${runMinutes}-minute cycle finished; resetting HomeKit switch state to Off.`,
-          );
-          this.engineRunning = false;
-          this.activePreset = null;
-          this.syncRemoteStartSwitches();
-        }, runMinutes * 60 * 1000);
-        this.engineTimer.unref?.();
-
+      if (!this.engineRunner.busy && this.engineRunning && this.activePreset === presetName) {
         this.platform.log.info(
-          `[${this.vehicle.name}] Remote start (${presetName}) active for ${runMinutes}m.`,
+          `[${this.vehicle.name}] Remote start (${presetName}) is already running; not sending it again.`,
         );
-      } else {
-        this.platform.log.debug(`[${this.vehicle.name}] Sending REMOTE STOP command...`);
-        if (this.engineTimer) {
-          clearTimeout(this.engineTimer);
-          this.engineTimer = undefined;
-        }
+        this.syncRemoteStartSwitches();
+        return;
+      }
+      this.logOutcome(
+        this.engineRunner.request({ kind: 'start', preset: presetName }),
+        `remote start (${presetName})`,
+      );
+      this.syncRemoteStartSwitches();
+      return;
+    }
 
-        const ok = await bridge.executeCommand(
-          this.vehicle.vin,
-          'remote_stop',
+    const stopDebounceMs = Math.min(150, this.platform.commandBatchWindowMs);
+    if (stopDebounceMs > 0) {
+      if (this.pendingStopTimer) {
+        clearTimeout(this.pendingStopTimer);
+      }
+      this.pendingStopTimer = setTimeout(() => {
+        this.pendingStopTimer = undefined;
+        this.logOutcome(this.engineRunner.request({ kind: 'stop' }), 'remote stop');
+        this.syncRemoteStartSwitches();
+      }, stopDebounceMs);
+      this.pendingStopTimer.unref?.();
+      this.syncRemoteStartSwitches();
+      return;
+    }
+
+    this.logOutcome(this.engineRunner.request({ kind: 'stop' }), 'remote stop');
+    this.syncRemoteStartSwitches();
+  }
+
+  private onEngineSucceeded(intent: EngineIntent): void {
+    if (this.statelessButtons) {
+      this.platform.log.info(
+        intent.kind === 'start'
+          ? `[${this.vehicle.name}] Remote start (${intent.preset}) confirmed.`
+          : `[${this.vehicle.name}] Engine stopped.`,
+      );
+      return;
+    }
+    if (this.engineTimer) {
+      clearTimeout(this.engineTimer);
+      this.engineTimer = undefined;
+    }
+    if (intent.kind === 'stop') {
+      this.engineRunning = false;
+      this.activePreset = null;
+      this.platform.log.info(`[${this.vehicle.name}] Engine stopped.`);
+    } else {
+      this.engineRunning = true;
+      this.activePreset = intent.preset;
+      const runMinutes = parseBoundedNumber(
+        this.platform.config.engineRunDurationMinutes,
+        10,
+        1,
+        20,
+      );
+      this.engineTimer = setTimeout(() => {
+        this.platform.log.debug(
+          `[${this.vehicle.name}] Remote start ${runMinutes}-minute cycle finished; resetting HomeKit switch state to Off.`,
         );
         this.engineRunning = false;
         this.activePreset = null;
         this.syncRemoteStartSwitches();
-
-        if (!ok) {
-          throw new this.platform.api.hap.HapStatusError(
-            this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
-          );
-        }
-        this.platform.log.info(`[${this.vehicle.name}] Engine stopped.`);
-      }
-    } catch (err) {
-      if (err instanceof this.platform.api.hap.HapStatusError) {
-        throw err;
-      }
-      this.platform.log.error(`[${this.vehicle.name}] Remote start/stop failed: ${formatLogError(err)}`);
-      this.syncRemoteStartSwitches();
-      throw new this.platform.api.hap.HapStatusError(
-        this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+      }, runMinutes * 60 * 1000);
+      this.engineTimer.unref?.();
+      this.platform.log.info(
+        `[${this.vehicle.name}] Remote start (${intent.preset}) active for ${runMinutes}m.`,
       );
+      this.markLockedByRemoteStart();
     }
+    this.syncRemoteStartSwitches();
+  }
+
+  /**
+   * Remote start locks the doors. Always update `LockCurrentState` so any
+   * queued unlock failure rolls back to Locked, while keeping `LockTargetState`
+   * untouched if a lock/unlock request is still pending.
+   */
+  private markLockedByRemoteStart(): void {
+    if (this.statelessButtons || !this.lockService) {
+      return;
+    }
+    this.lockStateVersion++;
+    const { Characteristic } = this.platform;
+    this.lockCurrentState = Characteristic.LockCurrentState.SECURED;
+    this.lockService.updateCharacteristic(Characteristic.LockCurrentState, this.lockCurrentState);
+    if (this.lockRunner.busy) {
+      return;
+    }
+    this.lockTargetState = Characteristic.LockTargetState.SECURED;
+    this.lockService.updateCharacteristic(Characteristic.LockTargetState, this.lockTargetState);
+    this.platform.log.info(
+      `[${this.vehicle.name}] Remote start locked the doors; lock shows Locked.`,
+    );
+  }
+
+  private onEngineFailed(intent: EngineIntent, err: unknown): void {
+    const label = intent.kind === 'start' ? `Remote start (${intent.preset})` : 'Remote stop';
+    this.platform.log.error(`[${this.vehicle.name}] ${label} failed: ${formatLogError(err)}`);
+    if (!this.statelessButtons) {
+      this.syncRemoteStartSwitches();
+    }
+  }
+
+  /** A preset switch shows On while its start is pending, or while it is confirmed running. */
+  private isPresetOn(preset: string): boolean {
+    if (this.pendingStopTimer) {
+      return false;
+    }
+    const latest = this.engineRunner.latest;
+    if (latest) {
+      return latest.kind === 'start' && latest.preset === preset;
+    }
+    return this.engineRunning && this.activePreset === preset;
   }
 
   private syncRemoteStartSwitches(): void {
     const { Characteristic } = this.platform;
-    const defaultPreset = (this.platform.config.defaultPreset || 'Full Heat').trim() || 'Full Heat';
+    const defaultPreset =
+      (this.platform.config.defaultPreset || 'Full Heat').trim() || 'Full Heat';
 
-    this.primaryResSwitch?.updateCharacteristic(
-      Characteristic.On,
-      this.engineRunning && this.activePreset === defaultPreset,
-    );
+    this.primaryResSwitch?.updateCharacteristic(Characteristic.On, this.isPresetOn(defaultPreset));
 
     for (const [preset, svc] of this.presetSwitches.entries()) {
-      svc.updateCharacteristic(
-        Characteristic.On,
-        this.engineRunning && this.activePreset === preset,
-      );
+      svc.updateCharacteristic(Characteristic.On, this.isPresetOn(preset));
     }
   }
 
-  private async handleTailgateUnlock(value: CharacteristicValue): Promise<void> {
+  // ---- Momentary buttons ---------------------------------------------------
+
+  /**
+   * HomeKit write handler for a momentary button: on press, requests the command
+   * (which runs in the background) and flips the button back to Off. Turning a
+   * button Off does nothing. Never awaits MySubaru.
+   */
+  private pressButton(
+    value: CharacteristicValue,
+    service: Service | undefined,
+    label: string,
+    request: () => IntentOutcome,
+  ): void {
     if (!value) {
       return;
     }
-    this.platform.log.info(`[${this.vehicle.name}] Unlocking Tailgate...`);
-    let ok = false;
-    try {
-      const bridge = this.platform.bridge;
-      if (bridge) {
-        ok = await bridge.executeCommand(this.vehicle.vin, 'unlock', {
-          door: 'TAILGATE_DOOR',
-        });
-      }
-    } catch (err) {
-      this.platform.log.error(`[${this.vehicle.name}] Tailgate unlock failed: ${formatLogError(err)}`);
-    } finally {
-      const t = setTimeout(() => {
-        this.tailgateSwitch?.updateCharacteristic(this.platform.Characteristic.On, false);
-      }, 1000);
-      t.unref?.();
+    this.logOutcome(request(), label);
+    if (!service) {
+      return;
     }
-    if (!ok) {
-      throw new this.platform.api.hap.HapStatusError(
-        this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
-      );
+    const prev = this.momentaryTimers.get(service);
+    if (prev) {
+      clearTimeout(prev);
     }
+    const t = setTimeout(() => {
+      this.momentaryTimers.delete(service);
+      service.updateCharacteristic(this.platform.Characteristic.On, false);
+    }, MOMENTARY_RESET_MS);
+    t.unref?.();
+    this.momentaryTimers.set(service, t);
   }
 
-  private async handleLightsSet(value: CharacteristicValue): Promise<void> {
-    const turnOn = Boolean(value);
-    const cmd = turnOn ? 'lights' : 'lights_stop';
-    this.platform.log.info(`[${this.vehicle.name}] Sending ${cmd} command...`);
-    let ok = false;
-    try {
-      const bridge = this.platform.bridge;
-      if (bridge) {
-        ok = await bridge.executeCommand(this.vehicle.vin, cmd);
-      }
-    } catch (err) {
-      this.platform.log.error(`[${this.vehicle.name}] ${cmd} command failed: ${formatLogError(err)}`);
-    }
-    if (!ok) {
-      throw new this.platform.api.hap.HapStatusError(
-        this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+  private pressStart(value: CharacteristicValue, service: Service, preset: string): void {
+    this.pressButton(value, service, `remote start (${preset})`, () =>
+      this.engineRunner.request({ kind: 'start', preset }),
+    );
+  }
+
+  private handleTailgateUnlock(value: CharacteristicValue): void {
+    this.pressButton(value, this.tailgateSwitch, 'tailgate unlock', () =>
+      this.tailgateRunner.request(true),
+    );
+  }
+
+  public requestWake(): IntentOutcome {
+    const outcome = this.wakeRunner.request(true);
+    if (outcome === 'started') {
+      this.platform.log.info(
+        `[${this.vehicle.name}] Waking vehicle telematics module to pull fresh sensor status...`,
       );
     }
-    this.lightsActive = turnOn;
+    return outcome;
+  }
+
+  public whenWakeIdle(): Promise<void> {
+    return this.wakeRunner.whenIdle();
+  }
+
+  private handleForceWakePoll(value: CharacteristicValue): void {
+    this.pressButton(value, this.locateSwitch, 'vehicle wake/poll', () => this.requestWake());
+  }
+
+  private handleEvChargeStart(value: CharacteristicValue): void {
+    this.pressButton(value, this.evChargeSwitch, 'EV charge start', () =>
+      this.evChargeRunner.request(true),
+    );
+  }
+
+  // ---- Lights & horn -----------------------------------------------------
+
+  private handleLightsSet(value: CharacteristicValue): void {
+    const on = Boolean(value);
+    if (!on && !this.lightsDisplayState()) {
+      return;
+    }
+    this.logOutcome(this.lightsRunner.request(on), on ? 'flash lights' : 'stop lights');
+  }
+
+  private lightsDisplayState(): boolean {
+    return this.lightsRunner.latest ?? this.lightsActive;
+  }
+
+  private onLightsSucceeded(on: boolean): void {
+    this.lightsActive = on;
     if (this.lightsTimer) {
       clearTimeout(this.lightsTimer);
       this.lightsTimer = undefined;
     }
-    if (turnOn) {
+    if (on) {
       this.lightsTimer = setTimeout(() => {
         this.lightsActive = false;
-        this.lightsSwitch?.updateCharacteristic(this.platform.Characteristic.On, false);
+        this.lightsSwitch?.updateCharacteristic(
+          this.platform.Characteristic.On,
+          this.lightsDisplayState(),
+        );
       }, 15000);
       this.lightsTimer.unref?.();
     }
-  }
-
-  private async handleHornSet(value: CharacteristicValue): Promise<void> {
-    const turnOn = Boolean(value);
-    const cmd = turnOn ? 'horn' : 'horn_stop';
-    this.platform.log.info(`[${this.vehicle.name}] Sending ${cmd} command...`);
-    let ok = false;
-    try {
-      const bridge = this.platform.bridge;
-      if (bridge) {
-        ok = await bridge.executeCommand(this.vehicle.vin, cmd);
-      }
-    } catch (err) {
-      this.platform.log.error(`[${this.vehicle.name}] ${cmd} command failed: ${formatLogError(err)}`);
-    }
-    if (!ok) {
-      throw new this.platform.api.hap.HapStatusError(
-        this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
-      );
-    }
-    this.hornActive = turnOn;
-  }
-
-  private async handleForceWakePoll(value: CharacteristicValue): Promise<void> {
-    if (!value) {
-      return;
-    }
-    this.platform.log.info(
-      `[${this.vehicle.name}] Waking vehicle telematics module (Controller.update) to pull fresh sensor status...`,
+    this.platform.log.info(`[${this.vehicle.name}] Lights ${on ? 'flashing' : 'stopped'}.`);
+    this.lightsSwitch?.updateCharacteristic(
+      this.platform.Characteristic.On,
+      this.lightsDisplayState(),
     );
-    try {
-      await this.refreshTelemetry({ wake: true, force: true });
-    } finally {
-      const t = setTimeout(() => {
-        this.locateSwitch?.updateCharacteristic(this.platform.Characteristic.On, false);
-      }, 1000);
-      t.unref?.();
-    }
   }
 
-  private async handleEvChargeStart(value: CharacteristicValue): Promise<void> {
-    if (!value) {
+  private handleHornSet(value: CharacteristicValue): void {
+    const on = Boolean(value);
+    if (!on && !this.hornDisplayState()) {
       return;
     }
-    this.platform.log.info(`[${this.vehicle.name}] Starting PHEV/EV Charging...`);
-    let ok = false;
-    try {
-      const bridge = this.platform.bridge;
-      if (bridge) {
-        ok = await bridge.executeCommand(
-          this.vehicle.vin,
-          'charge_start',
+    this.logOutcome(this.hornRunner.request(on), on ? 'horn' : 'stop horn');
+  }
+
+  private onHornSucceeded(on: boolean): void {
+    this.hornActive = on;
+    if (this.hornTimer) {
+      clearTimeout(this.hornTimer);
+      this.hornTimer = undefined;
+    }
+    if (on) {
+      this.hornTimer = setTimeout(() => {
+        this.hornActive = false;
+        this.hornSwitch?.updateCharacteristic(
+          this.platform.Characteristic.On,
+          this.hornDisplayState(),
         );
-      }
-    } catch (err) {
-      this.platform.log.error(`[${this.vehicle.name}] EV charge_start failed: ${formatLogError(err)}`);
-    } finally {
-      const t = setTimeout(() => {
-        this.evChargeSwitch?.updateCharacteristic(this.platform.Characteristic.On, false);
-      }, 1500);
-      t.unref?.();
+      }, 30000);
+      this.hornTimer.unref?.();
     }
-    if (!ok) {
-      throw new this.platform.api.hap.HapStatusError(
-        this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
-      );
-    }
+    this.platform.log.info(`[${this.vehicle.name}] Horn ${on ? 'started' : 'stopped'}.`);
+    this.hornSwitch?.updateCharacteristic(
+      this.platform.Characteristic.On,
+      this.hornDisplayState(),
+    );
+  }
+
+  private hornDisplayState(): boolean {
+    return this.hornRunner.latest ?? this.hornActive;
   }
 
   public async refreshTelemetry(options: { wake?: boolean; force?: boolean } = {}): Promise<void> {
@@ -595,22 +940,38 @@ export class SubaruVehicleAccessory {
     if (!bridge) {
       return;
     }
-    if (!options.wake && !options.force && bridge.hasActiveCommand()) {
+    if (
+      !options.wake &&
+      !options.force &&
+      (this.platform.commandQueue.busy || bridge.hasActiveCommand())
+    ) {
       this.platform.log.debug(
         `[${this.vehicle.name}] Deferring background cache poll while a remote command is in flight.`,
       );
       return;
     }
-    if (this.isRefreshing && !options.wake) {
+    if (this.activeRefreshes > 0 && !options.wake) {
       this.platform.log.debug(
         `[${this.vehicle.name}] Telemetry refresh already in progress; skipping duplicate poll.`,
       );
       return;
     }
 
-    this.isRefreshing = true;
+    this.activeRefreshes++;
+    const seq = ++this.refreshSeq;
+    const startLockVersion = this.lockStateVersion;
     try {
       const telemetry = await bridge.getTelemetry(this.vehicle.vin, options);
+      if (!telemetry) {
+        return;
+      }
+      if (seq < this.appliedRefreshSeq) {
+        this.platform.log.debug(
+          `[${this.vehicle.name}] Skipping stale telemetry response superseded by a newer refresh.`,
+        );
+        return;
+      }
+      this.appliedRefreshSeq = seq;
       const { Characteristic, Service } = this.platform;
 
       // 1. Update Door, Boot & Hood Contact Sensors (ignore UNKNOWN / NOT_EQUIPPED)
@@ -657,8 +1018,13 @@ export class SubaruVehicleAccessory {
         }
       }
 
-      // 3. Sync Lock Mechanism State if vehicle reports valid LOCKED / UNLOCKED status
-      if (this.lockService && !this.lockCommandInFlight && telemetry.locks) {
+      // 3. Sync Lock Mechanism State if stateful lock is active, no command changed it in-flight, and vehicle reports LOCKED / UNLOCKED
+      if (
+        this.lockService &&
+        !this.lockRunner.busy &&
+        this.lockStateVersion === startLockVersion &&
+        telemetry.locks
+      ) {
         const lockValues = Object.values(telemetry.locks)
           .map((v) => v.toUpperCase())
           .filter((v) => v === 'LOCKED' || v === 'UNLOCKED');
@@ -745,7 +1111,7 @@ export class SubaruVehicleAccessory {
         );
       }
     } finally {
-      this.isRefreshing = false;
+      this.activeRefreshes = Math.max(0, this.activeRefreshes - 1);
     }
   }
 }

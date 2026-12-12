@@ -7,3 +7,10 @@ G-Two/subarulink (v0.7.21):
 
   https://github.com/G-Two/subarulink
   Licensed under the Apache License, Version 2.0.
+
+This product also includes command-queueing (`src/commandQueue.ts`),
+fire-and-forget command runner (`src/intentRunner.ts`), log-redaction, and
+optional stateless button patterns derived from lnguyen/homebridge-subarulink:
+
+  https://github.com/lnguyen/homebridge-subarulink
+  Licensed under the Apache License, Version 2.0.

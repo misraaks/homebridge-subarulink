@@ -24,23 +24,99 @@ export function sanitizeHapName(raw: string, fallback = 'Subaru'): string {
   return fallback;
 }
 
+export function parseBoundedNumber(
+  raw: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (raw === undefined || raw === null || typeof raw === 'boolean') {
+    return fallback;
+  }
+  if (typeof raw === 'string' && raw.trim() === '') {
+    return fallback;
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    return fallback;
+  }
+  return Math.max(min, Math.min(max, num));
+}
+
+function stripTagBlock(input: string, tagName: string): string {
+  const openToken = `<${tagName}`;
+  const closeToken = `</${tagName}`;
+  let out = '';
+  let pos = 0;
+  const lower = input.toLowerCase();
+
+  while (pos < input.length) {
+    const start = lower.indexOf(openToken, pos);
+    if (start === -1) {
+      out += input.slice(pos);
+      break;
+    }
+    const nextChar = lower[start + openToken.length];
+    if (nextChar && !/[\s/>]/.test(nextChar)) {
+      out += input.slice(pos, start + openToken.length);
+      pos = start + openToken.length;
+      continue;
+    }
+    out += `${input.slice(pos, start)} `;
+    const openEnd = lower.indexOf('>', start + openToken.length);
+    if (openEnd === -1) {
+      break;
+    }
+    const closeStart = lower.indexOf(closeToken, openEnd + 1);
+    if (closeStart === -1) {
+      break;
+    }
+    const closeEnd = lower.indexOf('>', closeStart + closeToken.length);
+    if (closeEnd === -1) {
+      break;
+    }
+    pos = closeEnd + 1;
+  }
+  return out;
+}
+
 /**
- * Repeatedly strips HTML tags and removes any remaining angle brackets so nested or
- * malformed markup (e.g. `<scrip<script>t>`) cannot survive sanitization.
+ * Repeatedly strips HTML/XML tags (including script/style blocks) and removes any remaining
+ * angle brackets so nested or malformed markup (e.g. `<scrip<script>t>`) cannot survive.
  */
-function stripHtmlMarkup(input: string): string {
+export function stripHtmlMarkup(input: string): string {
   let current = input;
   let previous: string;
   do {
     previous = current;
+    current = stripTagBlock(current, 'script');
+    current = stripTagBlock(current, 'style');
     current = current.replace(/<[^>]*>/g, ' ');
   } while (current !== previous);
   return current.replace(/[<>]/g, '');
 }
 
 /**
+ * A 17-character VIN (letters and digits, never I, O or Q) containing at least one
+ * digit and one letter, so ordinary words and numbers are left alone.
+ */
+const VIN_PATTERN =
+  /\b(?=[A-HJ-NPR-Z0-9]{0,16}\d)(?=[A-HJ-NPR-Z0-9]{0,16}[A-HJ-NPR-Z])[A-HJ-NPR-Z0-9]{17}\b/gi;
+
+/** Replaces any VIN in log text with `[VIN]`. */
+export function redactVins(text: string): string {
+  return text.replace(VIN_PATTERN, '[VIN]');
+}
+
+/** Shows only the last 4 characters of an identifier (e.g. the MySubaru device ID) in logs. */
+export function maskIdentifier(id: unknown): string {
+  const s = String(id ?? '');
+  return s.length > 4 ? `…${s.slice(-4)}` : '…';
+}
+
+/**
  * Strips multi-line HTML error bodies, aiohttp RequestInfo dumps (containing cookies/headers),
- * and collapses whitespace so Homebridge logs stay concise and single-line.
+ * and VINs, and collapses whitespace so Homebridge logs stay concise and single-line.
  */
 export function formatLogError(err: unknown): string {
   const raw =
@@ -73,8 +149,8 @@ export function formatLogError(err: unknown): string {
     const summary = stripHtmlMarkup(h1Match?.[1] || titleMatch?.[1] || '')
       .replace(/\s+/g, ' ')
       .trim();
-    const prefix = msg
-      .split(/<!DOCTYPE|<html/i)[0]
+    const prefix = stripHtmlMarkup(msg.split(/<!DOCTYPE|<html/i)[0])
+      .replace(/\s+/g, ' ')
       .trim()
       .replace(/:+$/, '');
     if (summary) {
@@ -82,12 +158,15 @@ export function formatLogError(err: unknown): string {
     } else {
       msg = prefix ? `${prefix} (HTML error response)` : 'HTML error response';
     }
+  } else if (/<[a-z!/][^>]*>/i.test(msg)) {
+    msg = stripHtmlMarkup(msg);
   }
 
   msg = msg.replace(/\s+/g, ' ').trim().replace(/:+$/, '');
   if (endpoint && !msg.includes(endpoint)) {
     msg = `${msg} [${endpoint}]`;
   }
+  msg = redactVins(msg);
   if (msg.length > 220) {
     msg = `${msg.slice(0, 217)}...`;
   }
@@ -119,6 +198,14 @@ export interface SubaruLinkConfig extends PlatformConfig {
   defaultPreset?: string;
   additionalPresets?: string[];
   engineRunDurationMinutes?: number;
+  useStatelessButtons?: boolean;
+  /** Seconds to wait after one remote command finishes before sending the next (default 2). */
+  commandGapSeconds?: number;
+  /**
+   * Advanced (not shown in the UI): ms an idle command queue waits before sending, so commands
+   * fired together can be ordered by priority (default 500).
+   */
+  commandBatchWindowMs?: number;
   unlockMode?: 'ALL_DOORS' | 'DRIVERS_DOOR' | 'TAILGATE_DOOR';
   exposeTailgateUnlockSwitch?: boolean;
   exposeHornSwitch?: boolean;
