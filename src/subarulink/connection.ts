@@ -24,6 +24,7 @@ import {
   API_VALIDATE_SESSION,
   API_VERSION,
 } from './apiConst';
+import { stripHtmlMarkup } from '../settings';
 import { CookieJar } from './cookieJar';
 import {
   IncompleteCredentials,
@@ -107,24 +108,13 @@ function extractSetCookieHeaders(headers: Headers): string[] {
   return single ? [single] : [];
 }
 
-function stripMarkup(input: string): string {
-  let current = input;
-  let previous: string;
-  do {
-    previous = current;
-    current = current
-      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<[^>]*>/g, ' ');
-  } while (current !== previous);
-  return current.replace(/[<>]/g, '').replace(/\s+/g, ' ').trim();
-}
-
 function sanitizeResponseText(rawText: string): string {
   if (/<[a-z!/][^>]*>/i.test(rawText) || /<!DOCTYPE/i.test(rawText)) {
     const h1Match = rawText.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
     const titleMatch = rawText.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const summary = stripMarkup(h1Match?.[1] || titleMatch?.[1] || rawText);
+    const summary = stripHtmlMarkup(h1Match?.[1] || titleMatch?.[1] || rawText)
+      .replace(/\s+/g, ' ')
+      .trim();
     const result = summary || 'HTML error response';
     return result.length > 160 ? `${result.slice(0, 157)}...` : result;
   }

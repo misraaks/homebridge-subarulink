@@ -1998,9 +1998,16 @@ async function testHomebridgeV2CachedAccessoryRestart() {
     assert.ok(!sanitizedNested.includes('<') && !sanitizedNested.includes('>'));
     assert.ok(sanitizedNested.includes('502'));
 
-    const fragmentErr = 'HTTP 503: <body><h1>503 Service Unavailable</h1><script>alert(1)</script></body> [/g2v33/login.json]';
+    const fragmentErr =
+      'HTTP 503: <body><h1>503 Service Unavailable</h1><script>alert(1)</script ><style>body{}</style ><script>alert(2)</body> [/g2v33/login.json]';
     const sanitizedFrag = formatLogError(new Error(fragmentErr));
-    assert.ok(!sanitizedFrag.includes('<') && !sanitizedFrag.includes('>') && !sanitizedFrag.includes('alert(1)'));
+    assert.ok(
+      !sanitizedFrag.includes('<') &&
+        !sanitizedFrag.includes('>') &&
+        !sanitizedFrag.includes('alert(1)') &&
+        !sanitizedFrag.includes('alert(2)') &&
+        !sanitizedFrag.includes('body{}'),
+    );
     assert.ok(sanitizedFrag.includes('503 Service Unavailable'));
 
     // Non-array additionalPresets & bounded polling intervals (no 32-bit timer overflow) + non-remote wake skip + startup retry

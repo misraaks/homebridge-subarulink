@@ -43,6 +43,43 @@ export function parseBoundedNumber(
   return Math.max(min, Math.min(max, num));
 }
 
+function stripTagBlock(input: string, tagName: string): string {
+  const openToken = `<${tagName}`;
+  const closeToken = `</${tagName}`;
+  let out = '';
+  let pos = 0;
+  const lower = input.toLowerCase();
+
+  while (pos < input.length) {
+    const start = lower.indexOf(openToken, pos);
+    if (start === -1) {
+      out += input.slice(pos);
+      break;
+    }
+    const nextChar = lower[start + openToken.length];
+    if (nextChar && !/[\s/>]/.test(nextChar)) {
+      out += input.slice(pos, start + openToken.length);
+      pos = start + openToken.length;
+      continue;
+    }
+    out += `${input.slice(pos, start)} `;
+    const openEnd = lower.indexOf('>', start + openToken.length);
+    if (openEnd === -1) {
+      break;
+    }
+    const closeStart = lower.indexOf(closeToken, openEnd + 1);
+    if (closeStart === -1) {
+      break;
+    }
+    const closeEnd = lower.indexOf('>', closeStart + closeToken.length);
+    if (closeEnd === -1) {
+      break;
+    }
+    pos = closeEnd + 1;
+  }
+  return out;
+}
+
 /**
  * Repeatedly strips HTML/XML tags (including script/style blocks) and removes any remaining
  * angle brackets so nested or malformed markup (e.g. `<scrip<script>t>`) cannot survive.
@@ -52,10 +89,9 @@ export function stripHtmlMarkup(input: string): string {
   let previous: string;
   do {
     previous = current;
-    current = current
-      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<[^>]*>/g, ' ');
+    current = stripTagBlock(current, 'script');
+    current = stripTagBlock(current, 'style');
+    current = current.replace(/<[^>]*>/g, ' ');
   } while (current !== previous);
   return current.replace(/[<>]/g, '');
 }
