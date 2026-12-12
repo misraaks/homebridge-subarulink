@@ -89,7 +89,7 @@ export class CommandQueue {
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
 
   constructor(private readonly options: CommandQueueOptions) {
-    this.now = options.now ?? (() => Date.now());
+    this.now = options.now ?? (() => performance.now());
     this.sleep = options.sleep ?? defaultAbortableSleep;
   }
 
@@ -122,7 +122,11 @@ export class CommandQueue {
         reject,
       });
       if (ahead > 0) {
-        this.options.onQueued?.(label, ahead);
+        try {
+          this.options.onQueued?.(label, ahead);
+        } catch {
+          // Ignore logger/callback errors so queue never stalls
+        }
       }
       if (!this.draining) {
         this.draining = true;
@@ -166,7 +170,10 @@ export class CommandQueue {
         }
       }
       while (!this.disposed && this.waiting.length > 0) {
-        const wait = this.lastFinishedAt + this.options.minGapMs - this.now();
+        const wait = Math.min(
+          this.options.minGapMs,
+          this.lastFinishedAt + this.options.minGapMs - this.now(),
+        );
         if (wait > 0) {
           try {
             await this.sleep(wait, this.abortController.signal);
@@ -213,7 +220,11 @@ export class CommandQueue {
     const [entry] = this.waiting.splice(best, 1);
     const overtaken = this.waiting.filter((e) => e.seq < entry.seq).map((e) => e.label);
     if (overtaken.length > 0) {
-      this.options.onPrioritized?.(entry.label, overtaken);
+      try {
+        this.options.onPrioritized?.(entry.label, overtaken);
+      } catch {
+        // Ignore logger/callback errors so queue never stalls
+      }
     }
     return entry;
   }

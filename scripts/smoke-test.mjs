@@ -52,6 +52,7 @@ const {
 const { SubaruLinkPlatform } = require(path.join(PLUGIN_ROOT, 'dist', 'platform.js'));
 const { SubaruVehicleAccessory } = require(path.join(PLUGIN_ROOT, 'dist', 'platformAccessory.js'));
 const { CommandQueue } = require(path.join(PLUGIN_ROOT, 'dist', 'commandQueue.js'));
+const { IntentRunner } = require(path.join(PLUGIN_ROOT, 'dist', 'intentRunner.js'));
 const { formatLogError, maskIdentifier, redactVins } = require(path.join(PLUGIN_ROOT, 'dist', 'settings.js'));
 const pluginEntry = require(path.join(PLUGIN_ROOT, 'dist', 'index.js'));
 const hbDistDir = path.dirname(require.resolve('homebridge'));
@@ -1475,7 +1476,8 @@ async function testHomebridgeV2CachedAccessoryRestart() {
     );
     assert.deepEqual(hapWarnings, [], `Unexpected HAP-NodeJS warnings: ${hapWarnings.join('; ')}`);
 
-    // Boot #3: Migrate cached accessory stateful -> stateless buttons mode
+    // Boot #3: Migrate cached accessory stateful -> stateless buttons mode (even if switches had stale On=true)
+    accessory.getServiceById(Service.Switch, 'remote-start-primary').updateCharacteristic(Characteristic.On, true);
     platform.config.useStatelessButtons = true;
     const handler3 = new SubaruVehicleAccessory(platform, accessory, vehicle);
     accessory._associatedHAPAccessory.validateAccessory(false);
@@ -1483,13 +1485,17 @@ async function testHomebridgeV2CachedAccessoryRestart() {
     assert.ok(accessory.getServiceById(Service.Switch, 'button-lock'));
     assert.ok(accessory.getServiceById(Service.Switch, 'button-unlock'));
     assert.ok(accessory.getServiceById(Service.Switch, 'button-remote-stop'));
+    assert.equal(accessory.getServiceById(Service.Switch, 'remote-start-primary').getCharacteristic(Characteristic.On).value, false);
     handler3.dispose();
 
-    // Boot #4: Migrate cached accessory stateless buttons -> stateful mode
+    // Boot #4: Migrate cached accessory stateless buttons -> stateful mode (LockMechanism starts SECURED)
     platform.config.useStatelessButtons = false;
     const handler4 = new SubaruVehicleAccessory(platform, accessory, vehicle);
     accessory._associatedHAPAccessory.validateAccessory(false);
-    assert.ok(accessory.getServiceById(Service.LockMechanism, 'lock-doors'));
+    const migratedLock = accessory.getServiceById(Service.LockMechanism, 'lock-doors');
+    assert.ok(migratedLock);
+    assert.equal(migratedLock.getCharacteristic(Characteristic.LockCurrentState).value, Characteristic.LockCurrentState.SECURED);
+    assert.equal(migratedLock.getCharacteristic(Characteristic.LockTargetState).value, Characteristic.LockTargetState.SECURED);
     assert.equal(accessory.getServiceById(Service.Switch, 'button-lock'), undefined);
     assert.equal(accessory.getServiceById(Service.Switch, 'button-unlock'), undefined);
     assert.equal(accessory.getServiceById(Service.Switch, 'button-remote-stop'), undefined);
@@ -1847,6 +1853,16 @@ async function flushMicrotasks(ticks = 6) {
   }
 }
 
+async function waitFor(predicate, timeoutMs = 2000, stepMs = 5) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error(`waitFor timed out after ${timeoutMs}ms`);
+    }
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+}
+
 async function testFireAndForgetCommands() {
   console.log('6. Testing fire-and-forget IntentRunner (stateful rollback/dedupe & opt-in stateless buttons)...');
 
@@ -1854,7 +1870,53 @@ async function testFireAndForgetCommands() {
   const { Service, Characteristic } = api.hap;
   const vehicle = makeTestVehicle();
 
-  // 6a. Stateful mode: immediate return, dedupe, queued opposite intent, failure rollback + resync
+  // 6a. Standalone IntentRunner: re-entrant request() inside callback & duplicate cancels queued opposite
+  {
+    const started = [];
+    let runner;
+    let triggerFollowUp = true;
+    runner = new IntentRunner({
+      execute: async (intent) => {
+        started.push(intent);
+        await new Promise((r) => setImmediate(r));
+      },
+      onSuccess: (intent) => {
+        if (intent === 'first' && triggerFollowUp) {
+          triggerFollowUp = false;
+          runner.request('second');
+        }
+      },
+      onFailure: () => {},
+    });
+    assert.equal(runner.request('first'), 'started');
+    await runner.whenIdle();
+    await runner.whenIdle();
+    assert.deepEqual(started, ['first', 'second'], 'Re-entrant request in onSuccess must run exactly once');
+
+    // Duplicate of in-flight cancels previously queued opposite intent
+    let release;
+    const executed = [];
+    const runner2 = new IntentRunner({
+      execute: (intent) => {
+        executed.push(intent);
+        if (intent === 'lock') {
+          return new Promise((r) => { release = r; });
+        }
+        return Promise.resolve();
+      },
+      onSuccess: () => {},
+      onFailure: () => {},
+    });
+    assert.equal(runner2.request('lock'), 'started');
+    assert.equal(runner2.request('unlock'), 'queued');
+    assert.equal(runner2.request('lock'), 'duplicate');
+    assert.equal(runner2.latest, 'lock');
+    release();
+    await runner2.whenIdle();
+    assert.deepEqual(executed, ['lock'], 'Duplicate of in-flight must cancel queued opposite intent');
+  }
+
+  // 6b. Stateful mode: immediate return, dedupe, queued opposite, inactive preset Off guard, failure rollback + resync
   {
     const logger = createSilentLogger();
     const deferred = createDeferredBridge();
@@ -1865,6 +1927,7 @@ async function testFireAndForgetCommands() {
         name: 'SubaruLink',
         commandGapSeconds: 0,
         commandBatchWindowMs: 0,
+        additionalPresets: ['Full Cool'],
         useStatelessButtons: false,
       },
       api,
@@ -1878,6 +1941,17 @@ async function testFireAndForgetCommands() {
     const lockCurrent = lockSvc.getCharacteristic(Characteristic.LockCurrentState);
     const resPrimary = accessory.getServiceById(Service.Switch, 'remote-start-primary');
     const resOn = resPrimary.getCharacteristic(Characteristic.On);
+    const resCool = accessory.getServiceById(Service.Switch, 'remote-start-full-cool');
+    const resCoolOn = resCool.getCharacteristic(Characteristic.On);
+
+    // Initial HAP .value starts SECURED before any get/set
+    assert.equal(lockCurrent.value, Characteristic.LockCurrentState.SECURED);
+    assert.equal(lockTarget.value, Characteristic.LockTargetState.SECURED);
+
+    // Inactive preset switch receiving Off must NOT send remote_stop (when off or while another preset runs)
+    await resCoolOn.setValue(false);
+    await flushMicrotasks();
+    assert.equal(deferred.calls.length, 0, 'Inactive preset Off must not send remote_stop when engine is off');
 
     // Rapid repeated unlock writes while in-flight -> single command, immediate return
     await lockTarget.setValue(Characteristic.LockTargetState.UNSECURED);
@@ -1919,7 +1993,7 @@ async function testFireAndForgetCommands() {
     assert.equal(lockCurrent.value, Characteristic.LockCurrentState.UNSECURED);
     assert.ok(logger.logs.some((l) => l.level === 'error' && l.msg.includes('Lock command failed')));
 
-    // Remote start failure rolls switch back to Off; confirmed start suppresses redundant start
+    // Remote start failure rolls switch back to Off; confirmed start suppresses redundant start & inactive preset Off
     await resOn.setValue(true);
     await flushMicrotasks();
     assert.equal(await resOn.handleGetRequest(), true);
@@ -1930,20 +2004,49 @@ async function testFireAndForgetCommands() {
 
     await resOn.setValue(true);
     await flushMicrotasks();
+    // Scene turns another preset Off while Full Heat is starting -> must NOT queue remote_stop
+    await resCoolOn.setValue(false);
     deferred.pending.shift().resolve(true);
     await handler['engineRunner'].whenIdle();
     await flushMicrotasks();
     assert.equal(await resOn.handleGetRequest(), true);
     const countBeforeRedundant = deferred.calls.length;
     await resOn.setValue(true);
+    await resCoolOn.setValue(false);
     await flushMicrotasks();
-    assert.equal(deferred.calls.length, countBeforeRedundant, 'Already running preset must not resend');
+    assert.equal(deferred.calls.length, countBeforeRedundant, 'Already running preset & inactive preset Off must not send commands');
+
+    // Overlapping wake dedupe & stale non-waking poll cannot overwrite newer wake telemetry
+    let resolveSlowPoll;
+    let resolveWakePoll;
+    let pollIdx = 0;
+    platform.bridge.getTelemetry = () => {
+      pollIdx++;
+      if (pollIdx === 1) {
+        return new Promise((r) => { resolveSlowPoll = r; });
+      }
+      return new Promise((r) => { resolveWakePoll = r; });
+    };
+    const slowPollPromise = handler.refreshTelemetry({ wake: false, force: true });
+    await flushMicrotasks();
+    assert.equal(handler.requestWake(), 'started');
+    assert.equal(handler.requestWake(), 'duplicate', 'Duplicate wake while queued/running must be dropped');
+    await waitFor(() => Boolean(resolveWakePoll));
+    resolveWakePoll({ vin: vehicle.vin, external_temp: 25, doors: {}, windows: {}, locks: {}, raw: {} });
+    await handler.whenWakeIdle();
+    resolveSlowPoll({ vin: vehicle.vin, external_temp: 5, doors: {}, windows: {}, locks: {}, raw: {} });
+    await slowPollPromise;
+    assert.equal(
+      accessory.getServiceById(Service.TemperatureSensor, 'ext-temp').getCharacteristic(Characteristic.CurrentTemperature).value,
+      25,
+      'Stale slower poll must not overwrite newer wake telemetry',
+    );
 
     handler.dispose();
     platform.commandQueue.dispose();
   }
 
-  // 6b. Opt-in stateless buttons mode: immediate return, dedupe, self-reset, no LockMechanism
+  // 6c. Opt-in stateless buttons mode: immediate return, dedupe, self-reset, no LockMechanism
   {
     const logger = createSilentLogger();
     const deferred = createDeferredBridge();
@@ -2013,11 +2116,10 @@ async function testFireAndForgetCommands() {
 async function testCommandQueueAndPriority() {
   console.log('7. Testing account-wide priority CommandQueue (spacing, priority overtake, multi-vehicle & dispose)...');
 
-  // 7a. Spacing, failure isolation & dispose cancellation on standalone CommandQueue
+  // 7a. Spacing, failure isolation, backward clock jump safety, throwing callbacks & config parsing
   {
-    let clock = 1000;
+    let clock = 5000;
     const sleepCalls = [];
-    const prioritized = [];
     const queue = new CommandQueue({
       minGapMs: 2000,
       batchWindowMs: 500,
@@ -2031,25 +2133,46 @@ async function testCommandQueueAndPriority() {
         sleepCalls.push(ms);
         clock += ms;
       },
-      onPrioritized: (label, overtaken) => prioritized.push({ label, overtaken }),
+      onPrioritized: () => {
+        throw new Error('Callback error must not break drain');
+      },
     });
 
     const order = [];
     const pUnlock = queue.run('unlock', async () => {
       order.push('unlock');
+      // Simulate backward wall-clock jump while task ran
+      clock -= 60_000;
       throw new Error('transient unlock error');
     }, { priority: 0 });
     const pStart = queue.run('remote_start', async () => {
       order.push('remote_start');
+      clock -= 60_000;
       return 'started';
     }, { priority: 10 });
 
     assert.equal(await pStart, 'started');
     await assert.rejects(() => pUnlock, /transient unlock error/);
     assert.deepEqual(order, ['remote_start', 'unlock'], 'Higher priority remote_start must run before unlock');
-    assert.deepEqual(prioritized, [{ label: 'remote_start', overtaken: ['unlock'] }]);
     assert.ok(sleepCalls.includes(500), 'Expected initial batchWindowMs sleep');
-    assert.ok(sleepCalls.includes(2000), 'Expected minGapMs pause between commands even after failure');
+    assert.ok(sleepCalls.includes(2000), 'Expected minGapMs pause clamped to <= minGapMs on backward clock jump');
+    assert.ok(sleepCalls.every((ms) => ms <= 2000), `Backward clock jump inflated sleep: ${sleepCalls.join(', ')}`);
+
+    // Empty-string and out-of-range config parsing
+    const cfgApi = new HomebridgeAPI();
+    const cfgPlat = new SubaruLinkPlatform(
+      createSilentLogger(),
+      {
+        platform: 'SubaruLink',
+        name: 'SubaruLink',
+        commandGapSeconds: '',
+        commandBatchWindowMs: 999999,
+      },
+      cfgApi,
+    );
+    assert.equal(cfgPlat.commandQueue['options'].minGapMs, 2000, 'Empty commandGapSeconds must fall back to default 2s');
+    assert.equal(cfgPlat.commandQueue['options'].batchWindowMs, 10000, 'commandBatchWindowMs must clamp to 10s');
+    cfgPlat.commandQueue.dispose();
 
     // Dispose rejects waiting entries cleanly
     let releaseBlocker;
@@ -2063,7 +2186,8 @@ async function testCommandQueueAndPriority() {
   }
 
   // 7b. Full accessory integration: unlock arrives before remote_start within batch window,
-  //     plus standalone remote_start marks LockMechanism SECURED, plus multi-vehicle serialization.
+  //     markLockedByRemoteStart updates LockCurrentState even when unlock fails,
+  //     plus standalone remote_start & multi-vehicle serialization.
   {
     const api = new HomebridgeAPI();
     const { Service, Characteristic } = api.hap;
@@ -2075,8 +2199,8 @@ async function testCommandQueueAndPriority() {
       {
         platform: 'SubaruLink',
         name: 'SubaruLink',
-        commandGapSeconds: 0.02,
-        commandBatchWindowMs: 40,
+        commandGapSeconds: 0.01,
+        commandBatchWindowMs: 30,
         useStatelessButtons: false,
       },
       api,
@@ -2094,38 +2218,52 @@ async function testCommandQueueAndPriority() {
     const resSvc1 = acc1.getServiceById(Service.Switch, 'remote-start-primary');
     const lockSvc2 = acc2.getServiceById(Service.LockMechanism, 'lock-doors');
 
+    // Start v1 in UNSECURED state via telemetry
+    deferred.setTelemetry({
+      vin: v1.vin,
+      doors: {},
+      windows: {},
+      locks: { front_left_lock: 'UNLOCKED' },
+      raw: {},
+    });
+    await h1.refreshTelemetry({ force: true });
+    assert.equal(lockSvc1.getCharacteristic(Characteristic.LockCurrentState).value, Characteristic.LockCurrentState.UNSECURED);
+
     // Fire unlock first, then remote_start within batchWindowMs, plus second vehicle lock
     await lockSvc1.getCharacteristic(Characteristic.LockTargetState).setValue(Characteristic.LockTargetState.UNSECURED);
     await resSvc1.getCharacteristic(Characteristic.On).setValue(true);
     await lockSvc2.getCharacteristic(Characteristic.LockTargetState).setValue(Characteristic.LockTargetState.UNSECURED);
 
-    // Wait past batchWindowMs for first command dispatch
-    await new Promise((r) => setTimeout(r, 70));
+    await waitFor(() => deferred.calls.length >= 1);
     assert.equal(deferred.calls.length, 1, 'Only one command may run at a time across all vehicles');
     assert.equal(deferred.calls[0].command, 'remote_start', 'remote_start must overtake unlock');
     assert.ok(logger.logs.some((l) => l.msg.includes('goes first, ahead of')));
 
     // Background non-waking telemetry poll must defer while queue is busy
     let getTelCalled = false;
+    const origGetTelemetry = platform.bridge.getTelemetry;
     platform.bridge.getTelemetry = async () => {
       getTelCalled = true;
       return { vin: v1.vin, doors: {}, windows: {}, locks: {}, raw: {} };
     };
     await h1.refreshTelemetry({ wake: false, force: false });
     assert.equal(getTelCalled, false, 'Background cache poll must defer while CommandQueue is busy');
+    platform.bridge.getTelemetry = origGetTelemetry;
 
-    // Finish remote_start -> lockSvc1 must NOT flip to SECURED while unlock is still pending
+    // Finish remote_start -> LockCurrentState updates to SECURED, LockTargetState stays UNSECURED while unlock is pending
     deferred.pending.shift().resolve(true);
-    await new Promise((r) => setTimeout(r, 40));
-    assert.equal(deferred.calls.length, 2);
+    await waitFor(() => deferred.calls.length >= 2);
+    assert.equal(lockSvc1.getCharacteristic(Characteristic.LockCurrentState).value, Characteristic.LockCurrentState.SECURED);
+    assert.equal(lockSvc1.getCharacteristic(Characteristic.LockTargetState).value, Characteristic.LockTargetState.UNSECURED);
     assert.equal(deferred.calls[1].vin, v1.vin);
     assert.equal(deferred.calls[1].command, 'unlock');
 
-    // Finish v1 unlock -> lockSvc1 becomes UNSECURED, then v2 unlock runs
-    deferred.pending.shift().resolve(true);
-    await new Promise((r) => setTimeout(r, 40));
-    assert.equal(lockSvc1.getCharacteristic(Characteristic.LockCurrentState).value, Characteristic.LockCurrentState.UNSECURED);
-    assert.equal(deferred.calls.length, 3);
+    // Fail the queued v1 unlock -> LockTargetState rolls back to SECURED (not stale UNSECURED!)
+    deferred.setTelemetry({ vin: v1.vin, doors: {}, windows: {}, locks: {}, raw: {} });
+    deferred.pending.shift().resolve(false);
+    await waitFor(() => deferred.calls.length >= 3);
+    assert.equal(lockSvc1.getCharacteristic(Characteristic.LockCurrentState).value, Characteristic.LockCurrentState.SECURED);
+    assert.equal(lockSvc1.getCharacteristic(Characteristic.LockTargetState).value, Characteristic.LockTargetState.SECURED);
     assert.equal(deferred.calls[2].vin, v2.vin);
     assert.equal(deferred.calls[2].command, 'unlock');
     deferred.pending.shift().resolve(true);
@@ -2133,19 +2271,35 @@ async function testCommandQueueAndPriority() {
 
     // Standalone remote_start marks LockMechanism SECURED
     await resSvc1.getCharacteristic(Characteristic.On).setValue(false); // stop first
-    await new Promise((r) => setTimeout(r, 70));
+    await waitFor(() => deferred.calls.length >= 4);
     deferred.pending.shift().resolve(true);
+    await h1['engineRunner'].whenIdle();
     await platform.commandQueue.whenIdle();
 
-    await resSvc1.getCharacteristic(Characteristic.On).setValue(true);
-    await new Promise((r) => setTimeout(r, 70));
+    // Unlock v1 first, then standalone remote_start -> marks LockCurrentState & LockTargetState SECURED
+    await lockSvc1.getCharacteristic(Characteristic.LockTargetState).setValue(Characteristic.LockTargetState.UNSECURED);
+    await waitFor(() => deferred.calls.length >= 5);
     deferred.pending.shift().resolve(true);
+    await h1['lockRunner'].whenIdle();
+    await platform.commandQueue.whenIdle();
+    await flushMicrotasks();
+    assert.equal(lockSvc1.getCharacteristic(Characteristic.LockCurrentState).value, Characteristic.LockCurrentState.UNSECURED);
+
+    await resSvc1.getCharacteristic(Characteristic.On).setValue(true);
+    await waitFor(() => deferred.calls.length >= 6);
+    deferred.pending.shift().resolve(true);
+    await h1['engineRunner'].whenIdle();
     await platform.commandQueue.whenIdle();
     await flushMicrotasks();
     assert.equal(
       lockSvc1.getCharacteristic(Characteristic.LockCurrentState).value,
       Characteristic.LockCurrentState.SECURED,
-      'Standalone remote_start must update LockMechanism to SECURED',
+      'Standalone remote_start must update LockCurrentState to SECURED',
+    );
+    assert.equal(
+      lockSvc1.getCharacteristic(Characteristic.LockTargetState).value,
+      Characteristic.LockTargetState.SECURED,
+      'Standalone remote_start must update LockTargetState to SECURED',
     );
 
     h1.dispose();

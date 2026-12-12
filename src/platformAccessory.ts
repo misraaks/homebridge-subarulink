@@ -94,10 +94,12 @@ export class SubaruVehicleAccessory {
   private activePreset: string | null = null;
   private engineTimer?: NodeJS.Timeout;
   private lightsTimer?: NodeJS.Timeout;
-  private momentaryTimers = new Set<NodeJS.Timeout>();
+  private momentaryTimers = new Map<Service, NodeJS.Timeout>();
   private lightsActive = false;
   private hornActive = false;
-  private isRefreshing = false;
+  private activeRefreshes = 0;
+  private refreshSeq = 0;
+  private appliedRefreshSeq = 0;
   private consecutiveRefreshFailures = 0;
 
   constructor(
@@ -221,6 +223,7 @@ export class SubaruVehicleAccessory {
           'button-lock',
         );
         this.lockButton
+          .updateCharacteristic(Characteristic.On, false)
           .getCharacteristic(Characteristic.On)
           .onGet(() => false)
           .onSet((val) =>
@@ -233,6 +236,7 @@ export class SubaruVehicleAccessory {
           'button-unlock',
         );
         this.unlockButton
+          .updateCharacteristic(Characteristic.On, false)
           .getCharacteristic(Characteristic.On)
           .onGet(() => false)
           .onSet((val) =>
@@ -257,10 +261,12 @@ export class SubaruVehicleAccessory {
         this.configureServiceName(this.lockService, lockName);
 
         this.lockService
+          .updateCharacteristic(Characteristic.LockCurrentState, this.lockCurrentState)
           .getCharacteristic(Characteristic.LockCurrentState)
           .onGet(() => this.lockCurrentState);
 
         this.lockService
+          .updateCharacteristic(Characteristic.LockTargetState, this.lockTargetState)
           .getCharacteristic(Characteristic.LockTargetState)
           .onGet(() => this.lockTargetState)
           .onSet(this.handleLockTargetSet.bind(this));
@@ -288,6 +294,7 @@ export class SubaruVehicleAccessory {
       );
       if (this.statelessButtons) {
         this.primaryResSwitch
+          .updateCharacteristic(Characteristic.On, false)
           .getCharacteristic(Characteristic.On)
           .onGet(() => false)
           .onSet((val) => this.pressStart(val, this.primaryResSwitch!, defaultPreset));
@@ -298,6 +305,7 @@ export class SubaruVehicleAccessory {
           'button-remote-stop',
         );
         this.stopEngineButton
+          .updateCharacteristic(Characteristic.On, false)
           .getCharacteristic(Characteristic.On)
           .onGet(() => false)
           .onSet((val) =>
@@ -308,6 +316,7 @@ export class SubaruVehicleAccessory {
       } else {
         this.removeServiceIfPresent(Service.Switch, 'button-remote-stop');
         this.primaryResSwitch
+          .updateCharacteristic(Characteristic.On, false)
           .getCharacteristic(Characteristic.On)
           .onGet(() => this.isPresetOn(defaultPreset))
           .onSet((val) => this.handleRemoteStartSet(defaultPreset, val));
@@ -337,11 +346,13 @@ export class SubaruVehicleAccessory {
         const svc = this.getOrAddService(Service.Switch, switchName, subType);
         if (this.statelessButtons) {
           svc
+            .updateCharacteristic(Characteristic.On, false)
             .getCharacteristic(Characteristic.On)
             .onGet(() => false)
             .onSet((val) => this.pressStart(val, svc, cleanPreset));
         } else {
           svc
+            .updateCharacteristic(Characteristic.On, false)
             .getCharacteristic(Characteristic.On)
             .onGet(() => this.isPresetOn(cleanPreset))
             .onSet((val) => this.handleRemoteStartSet(cleanPreset, val));
@@ -369,6 +380,7 @@ export class SubaruVehicleAccessory {
       const name = `${this.vehicle.name} Unlock Tailgate`;
       this.tailgateSwitch = this.getOrAddService(Service.Switch, name, 'unlock-tailgate');
       this.tailgateSwitch
+        .updateCharacteristic(Characteristic.On, false)
         .getCharacteristic(Characteristic.On)
         .onGet(() => false)
         .onSet(this.handleTailgateUnlock.bind(this));
@@ -381,6 +393,7 @@ export class SubaruVehicleAccessory {
       const name = `${this.vehicle.name} Flash Lights`;
       this.lightsSwitch = this.getOrAddService(Service.Switch, name, 'flash-lights');
       this.lightsSwitch
+        .updateCharacteristic(Characteristic.On, this.lightsDisplayState())
         .getCharacteristic(Characteristic.On)
         .onGet(() => this.lightsDisplayState())
         .onSet(this.handleLightsSet.bind(this));
@@ -393,6 +406,7 @@ export class SubaruVehicleAccessory {
       const name = `${this.vehicle.name} Horn`;
       this.hornSwitch = this.getOrAddService(Service.Switch, name, 'panic-horn');
       this.hornSwitch
+        .updateCharacteristic(Characteristic.On, this.hornDisplayState())
         .getCharacteristic(Characteristic.On)
         .onGet(() => this.hornDisplayState())
         .onSet(this.handleHornSet.bind(this));
@@ -400,11 +414,12 @@ export class SubaruVehicleAccessory {
       this.removeServiceIfPresent(Service.Switch, 'panic-horn');
     }
 
-    // 7. Optional Force Wake / Poll Switch (`Controller.update`)
+    // 7. Optional Force Wake / Poll Switch
     if (this.vehicle.has_remote && (this.platform.config.exposeLocateSwitch ?? true)) {
       const name = `${this.vehicle.name} Refresh Vehicle Status`;
       this.locateSwitch = this.getOrAddService(Service.Switch, name, 'force-wake-poll');
       this.locateSwitch
+        .updateCharacteristic(Characteristic.On, false)
         .getCharacteristic(Characteristic.On)
         .onGet(() => false)
         .onSet(this.handleForceWakePoll.bind(this));
@@ -417,6 +432,7 @@ export class SubaruVehicleAccessory {
       const chargeName = `${this.vehicle.name} EV Charge`;
       this.evChargeSwitch = this.getOrAddService(Service.Switch, chargeName, 'ev-charge-start');
       this.evChargeSwitch
+        .updateCharacteristic(Characteristic.On, false)
         .getCharacteristic(Characteristic.On)
         .onGet(() => false)
         .onSet(this.handleEvChargeStart.bind(this));
@@ -470,7 +486,7 @@ export class SubaruVehicleAccessory {
       clearTimeout(this.lightsTimer);
       this.lightsTimer = undefined;
     }
-    for (const timer of this.momentaryTimers) {
+    for (const timer of this.momentaryTimers.values()) {
       clearTimeout(timer);
     }
     this.momentaryTimers.clear();
@@ -606,6 +622,9 @@ export class SubaruVehicleAccessory {
   /** HomeKit write handler (stateful switches): returns immediately; runs in background. */
   private handleRemoteStartSet(presetName: string, value: CharacteristicValue): void {
     const turnOn = Boolean(value);
+    if (!turnOn && !this.isPresetOn(presetName)) {
+      return;
+    }
     if (turnOn && !this.engineRunner.busy && this.engineRunning && this.activePreset === presetName) {
       this.platform.log.info(
         `[${this.vehicle.name}] Remote start (${presetName}) is already running; not sending it again.`,
@@ -660,18 +679,21 @@ export class SubaruVehicleAccessory {
   }
 
   /**
-   * Remote start locks the doors. Reflect that in HomeKit, unless a lock/unlock
-   * request is still pending (e.g. the unlock queued behind this start), which
-   * will set the final state itself.
+   * Remote start locks the doors. Always update `LockCurrentState` so any
+   * queued unlock failure rolls back to Locked, while keeping `LockTargetState`
+   * untouched if a lock/unlock request is still pending.
    */
   private markLockedByRemoteStart(): void {
-    if (this.statelessButtons || !this.lockService || this.lockRunner.busy) {
+    if (this.statelessButtons || !this.lockService) {
       return;
     }
     const { Characteristic } = this.platform;
     this.lockCurrentState = Characteristic.LockCurrentState.SECURED;
-    this.lockTargetState = Characteristic.LockTargetState.SECURED;
     this.lockService.updateCharacteristic(Characteristic.LockCurrentState, this.lockCurrentState);
+    if (this.lockRunner.busy) {
+      return;
+    }
+    this.lockTargetState = Characteristic.LockTargetState.SECURED;
     this.lockService.updateCharacteristic(Characteristic.LockTargetState, this.lockTargetState);
     this.platform.log.info(
       `[${this.vehicle.name}] Remote start locked the doors; lock shows Locked.`,
@@ -724,12 +746,19 @@ export class SubaruVehicleAccessory {
       return;
     }
     this.logOutcome(request(), label);
+    if (!service) {
+      return;
+    }
+    const prev = this.momentaryTimers.get(service);
+    if (prev) {
+      clearTimeout(prev);
+    }
     const t = setTimeout(() => {
-      this.momentaryTimers.delete(t);
-      service?.updateCharacteristic(this.platform.Characteristic.On, false);
+      this.momentaryTimers.delete(service);
+      service.updateCharacteristic(this.platform.Characteristic.On, false);
     }, MOMENTARY_RESET_MS);
     t.unref?.();
-    this.momentaryTimers.add(t);
+    this.momentaryTimers.set(service, t);
   }
 
   private pressStart(value: CharacteristicValue, service: Service, preset: string): void {
@@ -744,15 +773,22 @@ export class SubaruVehicleAccessory {
     );
   }
 
-  private handleForceWakePoll(value: CharacteristicValue): void {
-    if (value) {
+  public requestWake(): IntentOutcome {
+    const outcome = this.wakeRunner.request(true);
+    if (outcome === 'started') {
       this.platform.log.info(
         `[${this.vehicle.name}] Waking vehicle telematics module to pull fresh sensor status...`,
       );
     }
-    this.pressButton(value, this.locateSwitch, 'vehicle wake/poll', () =>
-      this.wakeRunner.request(true),
-    );
+    return outcome;
+  }
+
+  public whenWakeIdle(): Promise<void> {
+    return this.wakeRunner.whenIdle();
+  }
+
+  private handleForceWakePoll(value: CharacteristicValue): void {
+    this.pressButton(value, this.locateSwitch, 'vehicle wake/poll', () => this.requestWake());
   }
 
   private handleEvChargeStart(value: CharacteristicValue): void {
@@ -819,16 +855,24 @@ export class SubaruVehicleAccessory {
       );
       return;
     }
-    if (this.isRefreshing && !options.wake) {
+    if (this.activeRefreshes > 0 && !options.wake) {
       this.platform.log.debug(
         `[${this.vehicle.name}] Telemetry refresh already in progress; skipping duplicate poll.`,
       );
       return;
     }
 
-    this.isRefreshing = true;
+    this.activeRefreshes++;
+    const seq = ++this.refreshSeq;
     try {
       const telemetry = await bridge.getTelemetry(this.vehicle.vin, options);
+      if (seq < this.appliedRefreshSeq) {
+        this.platform.log.debug(
+          `[${this.vehicle.name}] Skipping stale telemetry response superseded by a newer refresh.`,
+        );
+        return;
+      }
+      this.appliedRefreshSeq = seq;
       const { Characteristic, Service } = this.platform;
 
       // 1. Update Door, Boot & Hood Contact Sensors (ignore UNKNOWN / NOT_EQUIPPED)
@@ -963,7 +1007,7 @@ export class SubaruVehicleAccessory {
         );
       }
     } finally {
-      this.isRefreshing = false;
+      this.activeRefreshes = Math.max(0, this.activeRefreshes - 1);
     }
   }
 }

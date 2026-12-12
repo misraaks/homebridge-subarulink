@@ -112,7 +112,8 @@ export class IntentRunner<T> {
       }
 
       // Advance state before notifying, so callbacks see what comes next.
-      if (this.hasPending) {
+      const hadPending = this.hasPending;
+      if (hadPending) {
         this.inFlight = this.pending;
         this.hasPending = false;
         this.pending = undefined;
@@ -131,7 +132,7 @@ export class IntentRunner<T> {
         this.options.onCallbackError?.(cbErr);
       }
 
-      if (!this.running || this.disposed) {
+      if (!hadPending || this.disposed) {
         return;
       }
     }

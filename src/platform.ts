@@ -27,6 +27,20 @@ export const DEFAULT_COMMAND_GAP_SECONDS = 2;
  */
 export const DEFAULT_COMMAND_BATCH_WINDOW_MS = 500;
 
+function parseBoundedNumber(raw: unknown, fallback: number, min: number, max: number): number {
+  if (raw === undefined || raw === null || typeof raw === 'boolean') {
+    return fallback;
+  }
+  if (typeof raw === 'string' && raw.trim() === '') {
+    return fallback;
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    return fallback;
+  }
+  return Math.max(min, Math.min(max, num));
+}
+
 export class SubaruLinkPlatform implements DynamicPlatformPlugin {
   public readonly Service: typeof Service;
   public readonly Characteristic: typeof Characteristic;
@@ -47,19 +61,21 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     this.Service = this.api.hap.Service;
     this.Characteristic = this.api.hap.Characteristic;
 
-    const gapSeconds = Number(this.config?.commandGapSeconds ?? DEFAULT_COMMAND_GAP_SECONDS);
-    const batchWindowMs = Number(
-      this.config?.commandBatchWindowMs ?? DEFAULT_COMMAND_BATCH_WINDOW_MS,
+    const gapSeconds = parseBoundedNumber(
+      this.config?.commandGapSeconds,
+      DEFAULT_COMMAND_GAP_SECONDS,
+      0,
+      30,
+    );
+    const batchWindowMs = parseBoundedNumber(
+      this.config?.commandBatchWindowMs,
+      DEFAULT_COMMAND_BATCH_WINDOW_MS,
+      0,
+      10_000,
     );
     this.commandQueue = new CommandQueue({
-      minGapMs:
-        Number.isFinite(gapSeconds) && gapSeconds >= 0
-          ? gapSeconds * 1000
-          : DEFAULT_COMMAND_GAP_SECONDS * 1000,
-      batchWindowMs:
-        Number.isFinite(batchWindowMs) && batchWindowMs >= 0
-          ? batchWindowMs
-          : DEFAULT_COMMAND_BATCH_WINDOW_MS,
+      minGapMs: gapSeconds * 1000,
+      batchWindowMs,
       onQueued: (label, ahead) =>
         this.log.info(
           `${label} queued behind ${ahead} other command(s); it will be sent when they finish.`,
@@ -91,7 +107,6 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
 
     this.api.on('shutdown', () => {
       this.isShuttingDown = true;
-      this.commandQueue.dispose();
       if (this.pollTimer) {
         clearInterval(this.pollTimer);
         this.pollTimer = undefined;
@@ -103,6 +118,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
       for (const handler of this.activeAccessories.values()) {
         handler.dispose();
       }
+      this.commandQueue.dispose();
       this.bridge?.stop().catch(() => {});
     });
   }
@@ -146,6 +162,9 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     const discoveredUuids = new Set<string>();
 
     for (const vehicle of targetVehicles) {
+      if (this.isShuttingDown) {
+        return;
+      }
       const uuid = this.api.hap.uuid.generate(`subarulink-${vehicle.vin}`);
       discoveredUuids.add(uuid);
 
@@ -226,13 +245,8 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
             }
             const handler = this.activeAccessories.get(v.vin);
             if (handler) {
-              try {
-                await this.commandQueue.run(`[${v.name}] scheduled wake/poll`, () =>
-                  handler.refreshTelemetry({ wake: true, force: true }),
-                );
-              } catch {
-                // Queue aborted on shutdown
-              }
+              handler.requestWake();
+              await handler.whenWakeIdle();
             }
           }
         })();
