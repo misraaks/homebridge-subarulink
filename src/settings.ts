@@ -24,16 +24,38 @@ export function sanitizeHapName(raw: string, fallback = 'Subaru'): string {
   return fallback;
 }
 
+export function parseBoundedNumber(
+  raw: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (raw === undefined || raw === null || typeof raw === 'boolean') {
+    return fallback;
+  }
+  if (typeof raw === 'string' && raw.trim() === '') {
+    return fallback;
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    return fallback;
+  }
+  return Math.max(min, Math.min(max, num));
+}
+
 /**
- * Repeatedly strips HTML tags and removes any remaining angle brackets so nested or
- * malformed markup (e.g. `<scrip<script>t>`) cannot survive sanitization.
+ * Repeatedly strips HTML/XML tags (including script/style blocks) and removes any remaining
+ * angle brackets so nested or malformed markup (e.g. `<scrip<script>t>`) cannot survive.
  */
-function stripHtmlMarkup(input: string): string {
+export function stripHtmlMarkup(input: string): string {
   let current = input;
   let previous: string;
   do {
     previous = current;
-    current = current.replace(/<[^>]*>/g, ' ');
+    current = current
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]*>/g, ' ');
   } while (current !== previous);
   return current.replace(/[<>]/g, '');
 }
@@ -91,8 +113,8 @@ export function formatLogError(err: unknown): string {
     const summary = stripHtmlMarkup(h1Match?.[1] || titleMatch?.[1] || '')
       .replace(/\s+/g, ' ')
       .trim();
-    const prefix = msg
-      .split(/<!DOCTYPE|<html/i)[0]
+    const prefix = stripHtmlMarkup(msg.split(/<!DOCTYPE|<html/i)[0])
+      .replace(/\s+/g, ' ')
       .trim()
       .replace(/:+$/, '');
     if (summary) {
@@ -100,6 +122,8 @@ export function formatLogError(err: unknown): string {
     } else {
       msg = prefix ? `${prefix} (HTML error response)` : 'HTML error response';
     }
+  } else if (/<[a-z!/][^>]*>/i.test(msg)) {
+    msg = stripHtmlMarkup(msg);
   }
 
   msg = msg.replace(/\s+/g, ' ').trim().replace(/:+$/, '');

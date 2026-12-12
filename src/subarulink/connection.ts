@@ -25,7 +25,12 @@ import {
   API_VERSION,
 } from './apiConst';
 import { CookieJar } from './cookieJar';
-import { IncompleteCredentials, InvalidCredentials, SubaruException } from './exceptions';
+import {
+  IncompleteCredentials,
+  InvalidCredentials,
+  SubaruException,
+  TwoFactorAcceptedPendingPropagation,
+} from './exceptions';
 import { AsyncMutex } from './mutex';
 
 export type FetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
@@ -102,6 +107,31 @@ function extractSetCookieHeaders(headers: Headers): string[] {
   return single ? [single] : [];
 }
 
+function stripMarkup(input: string): string {
+  let current = input;
+  let previous: string;
+  do {
+    previous = current;
+    current = current
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]*>/g, ' ');
+  } while (current !== previous);
+  return current.replace(/[<>]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function sanitizeResponseText(rawText: string): string {
+  if (/<[a-z!/][^>]*>/i.test(rawText) || /<!DOCTYPE/i.test(rawText)) {
+    const h1Match = rawText.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+    const titleMatch = rawText.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const summary = stripMarkup(h1Match?.[1] || titleMatch?.[1] || rawText);
+    const result = summary || 'HTML error response';
+    return result.length > 160 ? `${result.slice(0, 157)}...` : result;
+  }
+  const collapsed = rawText.replace(/\s+/g, ' ').trim();
+  return collapsed.length > 160 ? `${collapsed.slice(0, 157)}...` : collapsed;
+}
+
 function appendQueryParams(
   url: URL,
   params?: Record<string, string | number | boolean | null | undefined>,
@@ -148,6 +178,8 @@ export class Connection {
 
   private authenticated = false;
   private registered = false;
+  private authLockout = false;
+  private sessionEpoch = 0;
   private currentVin = '';
   private listOfVins: string[] = [];
   private sessionLoginTimeSec = 0;
@@ -264,7 +296,7 @@ export class Connection {
       let attempts = 0;
       while (!this.registered) {
         if (attempts >= MAX_REGISTRATION_POLL_ATTEMPTS) {
-          throw new SubaruException(
+          throw new TwoFactorAcceptedPendingPropagation(
             'MySubaru accepted the 2FA code, but device registration did not propagate within 30s; restart Homebridge to retry.',
           );
         }
@@ -286,15 +318,28 @@ export class Connection {
       this.resetSession();
     }
     let result = false;
-    const jsResp = await this.open(API_VALIDATE_SESSION, { method: 'GET' });
-    if (jsResp.success) {
-      if (vin !== this.currentVin) {
-        this.logger?.debug('Switching Subaru API vehicle context');
-        if (await this.selectVehicle(vin)) {
-          result = true;
+    if (this.cookieJar.size > 0 && this.authenticated) {
+      try {
+        const jsResp = await this.open(API_VALIDATE_SESSION, { method: 'GET' });
+        if (jsResp.success) {
+          if (vin !== this.currentVin) {
+            this.logger?.debug('Switching Subaru API vehicle context');
+            if (await this.selectVehicle(vin)) {
+              result = true;
+            }
+          } else {
+            result = true;
+          }
         }
-      } else {
-        result = true;
+      } catch (err) {
+        if (
+          err instanceof SubaruException &&
+          (err.message.includes('HTTP 401') || err.message.includes('HTTP 403'))
+        ) {
+          this.resetSession();
+        } else {
+          throw err;
+        }
       }
     }
 
@@ -303,6 +348,9 @@ export class Connection {
       if (await this.selectVehicle(vin)) {
         result = true;
       }
+    }
+    if (!result) {
+      throw new SubaruException('Failed to establish validated MySubaru vehicle session');
     }
     return result;
   }
@@ -314,8 +362,15 @@ export class Connection {
     return Math.floor((Date.now() / 1000 - this.sessionLoginTimeSec) / 60);
   }
 
+  public getSessionEpoch(): number {
+    return this.sessionEpoch;
+  }
+
   public resetSession(): void {
     this.cookieJar.clear();
+    this.currentVin = '';
+    this.sessionLoginTimeSec = 0;
+    this.sessionEpoch++;
   }
 
   public async get(
@@ -340,6 +395,11 @@ export class Connection {
   }
 
   private async authenticate(vin?: string): Promise<boolean> {
+    if (this.authLockout) {
+      throw new InvalidCredentials(
+        'MySubaru authentication locked out after credential/account error; update credentials and restart Homebridge.',
+      );
+    }
     if (!this.username || !this.password || !this.deviceId) {
       throw new IncompleteCredentials('Connection requires email and password and device id.');
     }
@@ -362,8 +422,10 @@ export class Connection {
     });
 
     if (jsResp.success) {
+      this.authLockout = false;
       this.authenticated = true;
       this.sessionLoginTimeSec = Date.now() / 1000;
+      this.sessionEpoch++;
       const data = (jsResp.data ?? {}) as Record<string, any>;
       this.registered = Boolean(data.deviceRegistered);
       const rawVehicles = Array.isArray(data.vehicles) ? data.vehicles : [];
@@ -374,8 +436,22 @@ export class Connection {
       return true;
     }
 
+    this.authenticated = false;
+    this.currentVin = '';
+
     if (jsResp.errorCode) {
       const error = String(jsResp.errorCode || 'Unknown authentication error');
+      const lockoutCodes = new Set([
+        API_ERROR_INVALID_ACCOUNT,
+        API_ERROR_INVALID_CREDENTIALS,
+        API_ERROR_PASSWORD_WARNING,
+        API_ERROR_ACCOUNT_LOCKED,
+        API_ERROR_TOO_MANY_ATTEMPTS,
+      ]);
+      if (lockoutCodes.has(error)) {
+        this.authLockout = true;
+        this.resetSession();
+      }
       if (error === API_ERROR_INVALID_ACCOUNT) {
         this.logger?.error('Invalid MySubaru account');
         throw new InvalidCredentials(error);
@@ -478,152 +554,192 @@ export class Connection {
     const managedVersion = !options.baseUrl;
 
     return this.lock.runExclusive(async () => {
-      while (true) {
-        if (this.signal?.aborted) {
-          throw createAbortError(this.signal.reason);
-        }
+      const initialVersion = this.apiVersion;
+      const initialRetries = this.apiVersionRetries;
+      try {
+        while (true) {
+          if (this.signal?.aborted) {
+            throw createAbortError(this.signal.reason);
+          }
 
-        const baseUrl = managedVersion
-          ? `https://${this.serverHost}${this.apiVersion}`
-          : options.baseUrl!;
-        const initialUrl = new URL(baseUrl + urlPath);
-        appendQueryParams(initialUrl, options.params);
+          const baseUrl = managedVersion
+            ? `https://${this.serverHost}${this.apiVersion}`
+            : options.baseUrl!;
+          const initialUrl = new URL(baseUrl + urlPath);
+          appendQueryParams(initialUrl, options.params);
 
-        let currentUrl = initialUrl;
-        let currentMethod: 'GET' | 'POST' = options.method;
-        let currentBody: string | undefined;
-        let contentType: string | undefined;
+          let currentUrl = initialUrl;
+          let currentMethod: 'GET' | 'POST' = options.method;
+          let currentBody: string | undefined;
+          let contentType: string | undefined;
 
-        if (options.jsonData !== undefined) {
-          currentBody = JSON.stringify(options.jsonData);
-          contentType = 'application/json';
-        } else if (options.formData !== undefined) {
-          currentBody = buildUrlEncodedForm(options.formData);
-          contentType = 'application/x-www-form-urlencoded';
-        }
+          if (options.jsonData !== undefined) {
+            currentBody = JSON.stringify(options.jsonData);
+            contentType = 'application/json';
+          } else if (options.formData !== undefined) {
+            currentBody = buildUrlEncodedForm(options.formData);
+            contentType = 'application/x-www-form-urlencoded';
+          }
 
-        let resp: Response;
-        let hops = 0;
+          let resp: Response;
+          let rawText = '';
+          let shouldRetry404 = false;
+          let hops = 0;
 
-        try {
-          while (true) {
-            const reqHeaders: Record<string, string> = { ...(options.headers ?? {}) };
-            if (contentType && currentBody !== undefined) {
-              reqHeaders['Content-Type'] = contentType;
-            }
-            const cookieHeader = this.cookieJar.getCookieHeader(currentUrl);
-            if (cookieHeader) {
-              reqHeaders.Cookie = cookieHeader;
-            }
-
-            resp = await this.fetchImpl(currentUrl.toString(), {
-              method: currentMethod,
-              headers: reqHeaders,
-              body: currentBody,
-              redirect: 'manual',
-              signal: this.composeSignal(),
-            });
-
-            const setCookies = extractSetCookieHeaders(resp.headers);
-            if (setCookies.length > 0) {
-              this.cookieJar.updateFromResponse(currentUrl, setCookies);
-            }
-
-            if (
-              resp.status === 301 ||
-              resp.status === 302 ||
-              resp.status === 303 ||
-              resp.status === 307 ||
-              resp.status === 308
-            ) {
-              const location = resp.headers.get('location');
-              if (!location) {
-                break;
+          try {
+            while (true) {
+              const reqHeaders: Record<string, string> = {
+                ...this.baseHeaders,
+                ...(options.headers ?? {}),
+              };
+              if (contentType && currentBody !== undefined) {
+                reqHeaders['Content-Type'] = contentType;
               }
-              hops++;
-              if (hops > MAX_REDIRECT_HOPS) {
-                throw new SubaruException(
-                  `Too many HTTP redirects (${hops}) [${currentUrl.pathname}]`,
-                );
+              const cookieHeader = this.cookieJar.getCookieHeader(currentUrl);
+              if (cookieHeader) {
+                reqHeaders.Cookie = cookieHeader;
               }
-              // Drain body on redirect responses to avoid leaking sockets
+
+              resp = await this.fetchImpl(currentUrl.toString(), {
+                method: currentMethod,
+                headers: reqHeaders,
+                body: currentBody,
+                redirect: 'manual',
+                signal: this.composeSignal(),
+              });
+
+              const setCookies = extractSetCookieHeaders(resp.headers);
+              if (setCookies.length > 0) {
+                this.cookieJar.updateFromResponse(currentUrl, setCookies);
+              }
+
+              if (
+                resp.status === 301 ||
+                resp.status === 302 ||
+                resp.status === 303 ||
+                resp.status === 307 ||
+                resp.status === 308
+              ) {
+                const location = resp.headers.get('location');
+                if (!location) {
+                  break;
+                }
+                hops++;
+                if (hops > MAX_REDIRECT_HOPS) {
+                  throw new SubaruException(
+                    `Too many HTTP redirects (${hops}) [${currentUrl.pathname}]`,
+                  );
+                }
+                // Drain body on redirect responses to avoid leaking sockets
+                try {
+                  await resp.arrayBuffer();
+                } catch {
+                  // Ignore body drain failures
+                }
+                const nextUrl = new URL(location, currentUrl);
+                if (initialUrl.protocol === 'https:' && nextUrl.protocol !== 'https:') {
+                  throw new SubaruException(
+                    `Refusing insecure HTTP redirect [${currentUrl.pathname}]`,
+                  );
+                }
+                const preservesBody =
+                  resp.status !== 301 &&
+                  resp.status !== 302 &&
+                  resp.status !== 303 &&
+                  currentBody !== undefined;
+                if (
+                  preservesBody &&
+                  nextUrl.hostname.toLowerCase() !== initialUrl.hostname.toLowerCase()
+                ) {
+                  throw new SubaruException(
+                    `Refusing cross-host POST redirect [${currentUrl.pathname}]`,
+                  );
+                }
+                currentUrl = nextUrl;
+                if (resp.status === 301 || resp.status === 302 || resp.status === 303) {
+                  currentMethod = 'GET';
+                  currentBody = undefined;
+                  contentType = undefined;
+                }
+                continue;
+              }
+              break;
+            }
+
+            if (resp.status === 404 && managedVersion && this.bumpApiVersion()) {
+              this.logger?.warn(
+                `HTTP 404 for ${currentUrl.pathname} -- Subaru API version may have changed, retrying with ${this.apiVersion}`,
+              );
               try {
                 await resp.arrayBuffer();
               } catch {
-                // Ignore body drain failures
+                // Ignore drain failure
               }
-              currentUrl = new URL(location, currentUrl);
-              if (resp.status === 301 || resp.status === 302 || resp.status === 303) {
-                currentMethod = 'GET';
-                currentBody = undefined;
-                contentType = undefined;
+              shouldRetry404 = true;
+            } else {
+              rawText = await resp.text();
+            }
+          } catch (err: unknown) {
+            if (this.signal?.aborted || isAbortError(err)) {
+              if (this.signal?.aborted) {
+                throw createAbortError(this.signal.reason);
               }
-              continue;
+              throw new SubaruException(`HTTP request timed out [${currentUrl.pathname}]`, {
+                cause: err,
+              });
             }
-            break;
-          }
-        } catch (err: unknown) {
-          if (this.signal?.aborted || isAbortError(err)) {
-            if (this.signal?.aborted) {
-              throw createAbortError(this.signal.reason);
+            if (err instanceof SubaruException) {
+              throw err;
             }
-            throw new SubaruException(`HTTP request timed out [${currentUrl.pathname}]`, {
-              cause: err,
-            });
+            const e = err as { name?: string; message?: string };
+            if (e?.name === 'TimeoutError') {
+              throw new SubaruException(`HTTP request timed out [${currentUrl.pathname}]`, {
+                cause: err,
+              });
+            }
+            throw new SubaruException(
+              `Network error: ${e?.message || String(err)} [${currentUrl.pathname}]`,
+              { cause: err },
+            );
           }
-          if (err instanceof SubaruException) {
-            throw err;
-          }
-          const e = err as { name?: string; message?: string };
-          if (e?.name === 'TimeoutError') {
-            throw new SubaruException(`HTTP request timed out [${currentUrl.pathname}]`, {
-              cause: err,
-            });
-          }
-          throw new SubaruException(
-            `Network error: ${e?.message || String(err)} [${currentUrl.pathname}]`,
-            { cause: err },
-          );
-        }
 
-        if (resp.status === 404 && managedVersion && this.bumpApiVersion()) {
-          this.logger?.warn(
-            `HTTP 404 for ${currentUrl.pathname} -- Subaru API version may have changed, retrying with ${this.apiVersion}`,
-          );
+          if (shouldRetry404) {
+            continue;
+          }
+
+          if (resp.status > 299) {
+            const safeMsg = sanitizeResponseText(rawText);
+            throw new SubaruException(
+              `HTTP ${resp.status}${safeMsg ? `: ${safeMsg}` : ''} [${currentUrl.pathname}]`,
+            );
+          }
+
+          let jsResp: unknown;
           try {
-            await resp.arrayBuffer();
-          } catch {
-            // Ignore drain failure
+            jsResp = JSON.parse(rawText);
+          } catch (err) {
+            const safeMsg = sanitizeResponseText(rawText);
+            throw new SubaruException(
+              `Invalid JSON response (HTTP ${resp.status})${safeMsg ? `: ${safeMsg}` : ''} [${currentUrl.pathname}]`,
+              { cause: err },
+            );
           }
-          continue;
+
+          if (
+            !jsResp ||
+            typeof jsResp !== 'object' ||
+            Array.isArray(jsResp) ||
+            (!('success' in jsResp) && !('serviceType' in jsResp))
+          ) {
+            throw new SubaruException(`Unexpected response [${currentUrl.pathname}]`);
+          }
+
+          return jsResp as Record<string, any>;
         }
-
-        const rawText = await resp.text();
-
-        if (resp.status > 299) {
-          throw new SubaruException(`HTTP ${resp.status}: ${rawText} [${currentUrl.pathname}]`);
-        }
-
-        let jsResp: unknown;
-        try {
-          jsResp = JSON.parse(rawText);
-        } catch (err) {
-          throw new SubaruException(
-            `Invalid JSON response (HTTP ${resp.status}): ${rawText} [${currentUrl.pathname}]`,
-            { cause: err },
-          );
-        }
-
-        if (
-          !jsResp ||
-          typeof jsResp !== 'object' ||
-          Array.isArray(jsResp) ||
-          (!('success' in jsResp) && !('serviceType' in jsResp))
-        ) {
-          throw new SubaruException(`Unexpected response [${currentUrl.pathname}]`);
-        }
-
-        return jsResp as Record<string, any>;
+      } catch (err) {
+        this.apiVersion = initialVersion;
+        this.apiVersionRetries = initialRetries;
+        throw err;
       }
     });
   }

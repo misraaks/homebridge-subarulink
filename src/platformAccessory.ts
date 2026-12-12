@@ -4,6 +4,7 @@ import { SubaruLinkPlatform } from './platform';
 import {
   DiscoveredVehicle,
   formatLogError,
+  parseBoundedNumber,
   sanitizeHapName,
   SubaruRemoteCommand,
 } from './settings';
@@ -90,10 +91,13 @@ export class SubaruVehicleAccessory {
   // Internal states (used in stateful mode and for lights/horn/timers)
   private lockTargetState: number;
   private lockCurrentState: number;
+  private lockStateVersion = 0;
   private engineRunning = false;
   private activePreset: string | null = null;
   private engineTimer?: NodeJS.Timeout;
+  private pendingStopTimer?: NodeJS.Timeout;
   private lightsTimer?: NodeJS.Timeout;
+  private hornTimer?: NodeJS.Timeout;
   private momentaryTimers = new Map<Service, NodeJS.Timeout>();
   private lightsActive = false;
   private hornActive = false;
@@ -154,11 +158,7 @@ export class SubaruVehicleAccessory {
 
     this.hornRunner = new IntentRunner<boolean>({
       execute: (on) => this.sendSimpleCommand(on ? 'horn' : 'horn_stop'),
-      onSuccess: (on) => {
-        this.hornActive = on;
-        this.platform.log.info(`[${this.vehicle.name}] Horn ${on ? 'started' : 'stopped'}.`);
-        this.hornSwitch?.updateCharacteristic(Characteristic.On, this.hornDisplayState());
-      },
+      onSuccess: (on) => this.onHornSucceeded(on),
       onFailure: (on, err) => {
         this.platform.log.error(
           `[${this.vehicle.name}] ${on ? 'horn' : 'horn_stop'} command failed: ${formatLogError(err)}`,
@@ -170,7 +170,25 @@ export class SubaruVehicleAccessory {
 
     this.tailgateRunner = new IntentRunner<true>({
       execute: () => this.sendSimpleCommand('unlock', { door: 'TAILGATE_DOOR' }),
-      onSuccess: () => this.platform.log.info(`[${this.vehicle.name}] Tailgate unlocked.`),
+      onSuccess: () => {
+        this.platform.log.info(`[${this.vehicle.name}] Tailgate unlocked.`);
+        if (this.statelessButtons || !this.lockService) {
+          return;
+        }
+        this.lockStateVersion++;
+        this.lockCurrentState = Characteristic.LockCurrentState.UNSECURED;
+        this.lockService.updateCharacteristic(
+          Characteristic.LockCurrentState,
+          this.lockCurrentState,
+        );
+        if (!this.lockRunner.busy) {
+          this.lockTargetState = Characteristic.LockTargetState.UNSECURED;
+          this.lockService.updateCharacteristic(
+            Characteristic.LockTargetState,
+            this.lockTargetState,
+          );
+        }
+      },
       onFailure: (_i, err) =>
         this.platform.log.error(`[${this.vehicle.name}] Tailgate unlock failed: ${formatLogError(err)}`),
       onCallbackError,
@@ -323,8 +341,13 @@ export class SubaruVehicleAccessory {
       }
 
       // Additional Preset Switches
-      const extraPresets = this.platform.config.additionalPresets || [];
+      const extraPresets = Array.isArray(this.platform.config.additionalPresets)
+        ? this.platform.config.additionalPresets
+        : [];
       for (const preset of extraPresets) {
+        if (typeof preset !== 'string') {
+          continue;
+        }
         const cleanPreset = preset.trim();
         if (!cleanPreset || cleanPreset.toLowerCase() === defaultPreset.toLowerCase()) {
           continue;
@@ -482,9 +505,17 @@ export class SubaruVehicleAccessory {
       clearTimeout(this.engineTimer);
       this.engineTimer = undefined;
     }
+    if (this.pendingStopTimer) {
+      clearTimeout(this.pendingStopTimer);
+      this.pendingStopTimer = undefined;
+    }
     if (this.lightsTimer) {
       clearTimeout(this.lightsTimer);
       this.lightsTimer = undefined;
+    }
+    if (this.hornTimer) {
+      clearTimeout(this.hornTimer);
+      this.hornTimer = undefined;
     }
     for (const timer of this.momentaryTimers.values()) {
       clearTimeout(timer);
@@ -573,6 +604,7 @@ export class SubaruVehicleAccessory {
   private handleLockTargetSet(value: CharacteristicValue): void {
     const { Characteristic } = this.platform;
     const target = Number(value);
+    this.lockStateVersion++;
     this.lockTargetState = target;
     const intent: LockIntent = target === Characteristic.LockTargetState.SECURED ? 'lock' : 'unlock';
     this.logOutcome(this.lockRunner.request(intent), intent);
@@ -587,6 +619,7 @@ export class SubaruVehicleAccessory {
     if (this.statelessButtons || !this.lockService) {
       return;
     }
+    this.lockStateVersion++;
     const { Characteristic } = this.platform;
     this.lockCurrentState = secured
       ? Characteristic.LockCurrentState.SECURED
@@ -625,15 +658,42 @@ export class SubaruVehicleAccessory {
     if (!turnOn && !this.isPresetOn(presetName)) {
       return;
     }
-    if (turnOn && !this.engineRunner.busy && this.engineRunning && this.activePreset === presetName) {
-      this.platform.log.info(
-        `[${this.vehicle.name}] Remote start (${presetName}) is already running; not sending it again.`,
+    if (turnOn) {
+      if (this.pendingStopTimer) {
+        clearTimeout(this.pendingStopTimer);
+        this.pendingStopTimer = undefined;
+      }
+      if (!this.engineRunner.busy && this.engineRunning && this.activePreset === presetName) {
+        this.platform.log.info(
+          `[${this.vehicle.name}] Remote start (${presetName}) is already running; not sending it again.`,
+        );
+        this.syncRemoteStartSwitches();
+        return;
+      }
+      this.logOutcome(
+        this.engineRunner.request({ kind: 'start', preset: presetName }),
+        `remote start (${presetName})`,
       );
+      this.syncRemoteStartSwitches();
       return;
     }
-    const intent: EngineIntent = turnOn ? { kind: 'start', preset: presetName } : { kind: 'stop' };
-    const label = turnOn ? `remote start (${presetName})` : 'remote stop';
-    this.logOutcome(this.engineRunner.request(intent), label);
+
+    const stopDebounceMs = Math.min(150, this.platform.commandBatchWindowMs);
+    if (stopDebounceMs > 0) {
+      if (this.pendingStopTimer) {
+        clearTimeout(this.pendingStopTimer);
+      }
+      this.pendingStopTimer = setTimeout(() => {
+        this.pendingStopTimer = undefined;
+        this.logOutcome(this.engineRunner.request({ kind: 'stop' }), 'remote stop');
+        this.syncRemoteStartSwitches();
+      }, stopDebounceMs);
+      this.pendingStopTimer.unref?.();
+      this.syncRemoteStartSwitches();
+      return;
+    }
+
+    this.logOutcome(this.engineRunner.request({ kind: 'stop' }), 'remote stop');
     this.syncRemoteStartSwitches();
   }
 
@@ -657,9 +717,11 @@ export class SubaruVehicleAccessory {
     } else {
       this.engineRunning = true;
       this.activePreset = intent.preset;
-      const runMinutes = Math.max(
+      const runMinutes = parseBoundedNumber(
+        this.platform.config.engineRunDurationMinutes,
+        10,
         1,
-        Math.min(20, this.platform.config.engineRunDurationMinutes ?? 10),
+        20,
       );
       this.engineTimer = setTimeout(() => {
         this.platform.log.debug(
@@ -687,6 +749,7 @@ export class SubaruVehicleAccessory {
     if (this.statelessButtons || !this.lockService) {
       return;
     }
+    this.lockStateVersion++;
     const { Characteristic } = this.platform;
     this.lockCurrentState = Characteristic.LockCurrentState.SECURED;
     this.lockService.updateCharacteristic(Characteristic.LockCurrentState, this.lockCurrentState);
@@ -710,6 +773,9 @@ export class SubaruVehicleAccessory {
 
   /** A preset switch shows On while its start is pending, or while it is confirmed running. */
   private isPresetOn(preset: string): boolean {
+    if (this.pendingStopTimer) {
+      return false;
+    }
     const latest = this.engineRunner.latest;
     if (latest) {
       return latest.kind === 'start' && latest.preset === preset;
@@ -801,6 +867,9 @@ export class SubaruVehicleAccessory {
 
   private handleLightsSet(value: CharacteristicValue): void {
     const on = Boolean(value);
+    if (!on && !this.lightsDisplayState()) {
+      return;
+    }
     this.logOutcome(this.lightsRunner.request(on), on ? 'flash lights' : 'stop lights');
   }
 
@@ -833,7 +902,33 @@ export class SubaruVehicleAccessory {
 
   private handleHornSet(value: CharacteristicValue): void {
     const on = Boolean(value);
+    if (!on && !this.hornDisplayState()) {
+      return;
+    }
     this.logOutcome(this.hornRunner.request(on), on ? 'horn' : 'stop horn');
+  }
+
+  private onHornSucceeded(on: boolean): void {
+    this.hornActive = on;
+    if (this.hornTimer) {
+      clearTimeout(this.hornTimer);
+      this.hornTimer = undefined;
+    }
+    if (on) {
+      this.hornTimer = setTimeout(() => {
+        this.hornActive = false;
+        this.hornSwitch?.updateCharacteristic(
+          this.platform.Characteristic.On,
+          this.hornDisplayState(),
+        );
+      }, 30000);
+      this.hornTimer.unref?.();
+    }
+    this.platform.log.info(`[${this.vehicle.name}] Horn ${on ? 'started' : 'stopped'}.`);
+    this.hornSwitch?.updateCharacteristic(
+      this.platform.Characteristic.On,
+      this.hornDisplayState(),
+    );
   }
 
   private hornDisplayState(): boolean {
@@ -864,8 +959,12 @@ export class SubaruVehicleAccessory {
 
     this.activeRefreshes++;
     const seq = ++this.refreshSeq;
+    const startLockVersion = this.lockStateVersion;
     try {
       const telemetry = await bridge.getTelemetry(this.vehicle.vin, options);
+      if (!telemetry) {
+        return;
+      }
       if (seq < this.appliedRefreshSeq) {
         this.platform.log.debug(
           `[${this.vehicle.name}] Skipping stale telemetry response superseded by a newer refresh.`,
@@ -919,8 +1018,13 @@ export class SubaruVehicleAccessory {
         }
       }
 
-      // 3. Sync Lock Mechanism State if stateful lock is active and vehicle reports LOCKED / UNLOCKED
-      if (this.lockService && !this.lockRunner.busy && telemetry.locks) {
+      // 3. Sync Lock Mechanism State if stateful lock is active, no command changed it in-flight, and vehicle reports LOCKED / UNLOCKED
+      if (
+        this.lockService &&
+        !this.lockRunner.busy &&
+        this.lockStateVersion === startLockVersion &&
+        telemetry.locks
+      ) {
         const lockValues = Object.values(telemetry.locks)
           .map((v) => v.toUpperCase())
           .filter((v) => v === 'LOCKED' || v === 'UNLOCKED');

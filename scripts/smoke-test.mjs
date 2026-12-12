@@ -39,6 +39,7 @@ const {
   PINLockoutProtect,
   RemoteServiceFailure,
   SubaruException,
+  TwoFactorAcceptedPendingPropagation,
   apiConst,
   parseSubaruTimestamp,
   sc,
@@ -248,6 +249,23 @@ async function testCookieJar() {
     );
   });
   assert.equal(jarBad.size, 0);
+
+  // Empty Domain= attribute must be ignored (keeping host-only cookie per RFC-6265 §5.2.3)
+  const jarEmptyDom = new CookieJar();
+  jarEmptyDom.updateFromResponse(
+    new URL('https://mobileapi.prod.subarucs.com/g2v33/login.json'),
+    ['JSESSIONID=EMPTY_DOM; Domain=; Path=/; Secure'],
+    now,
+  );
+  assert.ok(
+    jarEmptyDom
+      .getCookieHeader(new URL('https://mobileapi.prod.subarucs.com/g2v33/validateSession.json'), now)
+      .includes('JSESSIONID=EMPTY_DOM'),
+  );
+  assert.equal(
+    jarEmptyDom.getCookieHeader(new URL('https://sub.mobileapi.prod.subarucs.com/g2v33/validateSession.json'), now),
+    '',
+  );
 
   console.log('   ✓ CookieJar RFC-6265 & atomic serialization tests passed');
 }
@@ -617,6 +635,292 @@ async function testConnectionAndController() {
   ac.abort();
   await assert.rejects(() => pendingConnect, (err) => err.name === 'AbortError');
 
+  // 2g. Account credential lockout latch & G1 PIN lockout (SXM40017)
+  let badAuthCalls = 0;
+  const authLockConn = new Connection('u@e.com', 'wrong', 12345, 'dev', 'USA', {
+    fetchImpl: async () => {
+      badAuthCalls++;
+      return makeResponse({ success: false, errorCode: apiConst.API_ERROR_INVALID_CREDENTIALS });
+    },
+  });
+  await assert.rejects(() => authLockConn.connect(), InvalidCredentials);
+  await assert.rejects(() => authLockConn.connect(), InvalidCredentials);
+  assert.equal(badAuthCalls, 1, 'authLockout must prevent repeat login attempts after InvalidCredentials');
+
+  const g1LockCtrl = new Controller('u@e.com', 'p', 12345, '9999', 'dev', {
+    fetchImpl: async (urlStr) => {
+      const u = new URL(urlStr);
+      if (u.pathname.endsWith('/login.json')) {
+        return makeResponse({ success: true, data: { deviceRegistered: true, vehicles: [{ vin: 'G1VIN' }] } });
+      }
+      if (u.pathname.endsWith('/selectVehicle.json')) {
+        return makeResponse({
+          success: true,
+          data: {
+            vin: 'G1VIN',
+            nickname: 'Oldie',
+            modelYear: '2018',
+            modelName: 'Outback',
+            features: ['g1'],
+            subscriptionFeatures: ['REMOTE'],
+            subscriptionStatus: 'ACTIVE',
+          },
+        });
+      }
+      if (u.pathname.endsWith('/validateSession.json')) return makeResponse({ success: true });
+      return makeResponse({ success: false, errorCode: apiConst.API_ERROR_G1_PIN_LOCKED });
+    },
+    sleepImpl: instantSleep,
+  });
+  await g1LockCtrl.connect();
+  await assert.rejects(() => g1LockCtrl.lock('G1VIN'), InvalidPIN);
+  assert.equal(g1LockCtrl.invalidPinEntered(), true);
+  await assert.rejects(() => g1LockCtrl.lock('G1VIN'), PINLockoutProtect);
+
+  // 2h. bumpApiVersion restores apiVersion on failed 404s
+  const bumpFailConn = new Connection('u@e.com', 'p', 12345, 'dev', 'USA', {
+    fetchImpl: async () => makeResponse('<!DOCTYPE html><html><body><h1>Not Found 404</h1></body></html>', { status: 404 }),
+  });
+  await assert.rejects(
+    () => bumpFailConn.connect(),
+    (err) => err instanceof SubaruException && !err.message.includes('<!DOCTYPE') && err.message.includes('Not Found 404'),
+  );
+  assert.equal(bumpFailConn.currentApiVersion, '/g2v33', 'apiVersion must restore when all 404 retries fail');
+
+  // 2i. validateSession empty-jar skip, 401 recovery, baseHeaders on 2FA/validateSession, body timeout, redirect safety
+  const vsHeaders = [];
+  let vs401Once = true;
+  const vsConn = new Connection('u@e.com', 'p', 12345, 'dev', 'USA', {
+    fetchImpl: async (urlStr, init = {}) => {
+      const u = new URL(urlStr);
+      vsHeaders.push({ pathname: u.pathname, headers: init.headers });
+      if (u.pathname.endsWith('/validateSession.json')) {
+        if (vs401Once) {
+          vs401Once = false;
+          return makeResponse('<body><h1>Unauthorized</h1></body>', { status: 401 });
+        }
+        return makeResponse({ success: true });
+      }
+      if (u.pathname.endsWith('/login.json')) {
+        return makeResponse(
+          { success: true, data: { deviceRegistered: false, vehicles: [{ vin: 'VIN1' }] } },
+          { headers: { 'set-cookie': 'JSESSIONID=VS_TOK; Path=/; Secure' } },
+        );
+      }
+      if (u.pathname.endsWith('/selectVehicle.json')) {
+        return makeResponse({ success: true, data: { vin: 'VIN1' } });
+      }
+      if (u.pathname.endsWith('/twoStepAuthContacts.json')) {
+        return makeResponse({ success: true, data: { userName: 'u***@e.com' } });
+      }
+      return makeResponse({ success: true });
+    },
+  });
+  // Empty jar: must skip /validateSession.json and go straight to /login.json
+  await vsConn.validateSession('VIN1');
+  assert.equal(vsHeaders.some((r) => r.pathname.endsWith('/validateSession.json')), false);
+  // Populated jar + 401 on validateSession -> resets and re-authenticates
+  await vsConn.validateSession('VIN1');
+  assert.ok(vsHeaders.some((r) => r.pathname.endsWith('/validateSession.json')));
+  const valCall = vsHeaders.find((r) => r.pathname.endsWith('/validateSession.json'));
+  assert.ok(valCall.headers['X-Requested-With'], 'validateSession must include baseHeaders');
+  // 2FA contact call also includes baseHeaders
+  await vsConn.connect();
+  const contactCall = vsHeaders.find((r) => r.pathname.endsWith('/twoStepAuthContacts.json'));
+  assert.ok(contactCall.headers['X-Requested-With'], '2FA contacts must include baseHeaders');
+
+  // Body read timeout inside resp.text() wraps into SubaruException
+  const bodyTimeoutConn = new Connection('u@e.com', 'p', 12345, 'dev', 'USA', {
+    fetchImpl: async () => ({
+      status: 200,
+      headers: new Headers(),
+      text: async () => {
+        const e = new Error('Body timed out');
+        e.name = 'TimeoutError';
+        throw e;
+      },
+      arrayBuffer: async () => new ArrayBuffer(0),
+    }),
+  });
+  await assert.rejects(() => bodyTimeoutConn.connect(), (err) => err instanceof SubaruException && err.message.includes('timed out'));
+
+  // Reject HTTP downgrade and cross-host 307 POST redirect
+  const downgradeConn = new Connection('u@e.com', 'p', 12345, 'dev', 'USA', {
+    fetchImpl: async () => makeResponse('', { status: 302, headers: { location: 'http://mobileapi.prod.subarucs.com/login' } }),
+  });
+  await assert.rejects(() => downgradeConn.connect(), /insecure HTTP redirect/);
+
+  const crossHost307Conn = new Connection('u@e.com', 'p', 12345, 'dev', 'USA', {
+    fetchImpl: async () => makeResponse('', { status: 307, headers: { location: 'https://evil.example.com/steal' } }),
+  });
+  await assert.rejects(() => crossHost307Conn.connect(), /cross-host POST redirect/);
+
+  // 2j. Multi-vehicle sessionLock + InvalidToken/502 mid-poll without double execute + empty odometer + preset preservation
+  let activeSelectedVin = '';
+  let lockExecCount = 0;
+  let updateExecCount = 0;
+  let poll502Once = true;
+  let invalidTokOnce = true;
+  let presetFailMode = false;
+  const mvCtrl = new Controller('u@e.com', 'p', 12345, '1234', 'dev', {
+    fetchImpl: async (urlStr) => {
+      const u = new URL(urlStr);
+      if (u.pathname.endsWith('/login.json')) {
+        return makeResponse(
+          { success: true, data: { deviceRegistered: true, vehicles: [{ vin: 'VIN_A' }, { vin: 'VIN_B' }] } },
+          { headers: { 'set-cookie': 'JSESSIONID=MV_TOK; Path=/; Secure' } },
+        );
+      }
+      if (u.pathname.endsWith('/selectVehicle.json')) {
+        activeSelectedVin = u.searchParams.get('vin');
+        return makeResponse({
+          success: true,
+          data: {
+            vin: activeSelectedVin,
+            nickname: activeSelectedVin,
+            modelYear: '2025',
+            modelName: 'Outback',
+            features: ['g2', 'RES'],
+            subscriptionFeatures: ['REMOTE'],
+            subscriptionStatus: 'ACTIVE',
+          },
+        });
+      }
+      if (u.pathname.endsWith('/validateSession.json')) return makeResponse({ success: true });
+      if (u.pathname.endsWith('/vehicleStatus.json')) {
+        // Slow yield to try to interleave if sessionLock were missing
+        await new Promise((r) => setTimeout(r, 15));
+        return makeResponse({
+          success: true,
+          data: {
+            odometerValue: activeSelectedVin === 'VIN_A' ? '' : 222,
+          },
+        });
+      }
+      if (u.pathname.endsWith('/condition/execute.json')) {
+        if (invalidTokOnce) {
+          invalidTokOnce = false;
+          return makeResponse({ success: false, errorCode: apiConst.API_ERROR_INVALID_TOKEN });
+        }
+        return makeResponse({ success: true, data: { serviceRequestId: 'COND', result: { doorFrontLeftPosition: activeSelectedVin === 'VIN_A' ? 'CLOSED' : 'OPEN' } } });
+      }
+      if (u.pathname.endsWith('/climatePresetSettings/fetch.json')) {
+        if (presetFailMode) {
+          return makeResponse({ success: false, errorCode: apiConst.API_ERROR_INVALID_TOKEN });
+        }
+        return makeResponse({ success: true, data: [{ name: 'Full Heat', vehicleType: 'gas' }] });
+      }
+      if (u.pathname.endsWith('/remoteEngineStartSettings/fetch.json')) {
+        return makeResponse({ success: true, data: [] });
+      }
+      if (u.pathname.endsWith('/lock/execute.json')) {
+        lockExecCount++;
+        return makeResponse({ success: true, data: { serviceRequestId: 'REQ-MV' } });
+      }
+      if (u.pathname.endsWith('/vehicleStatus/execute.json')) {
+        updateExecCount++;
+        return makeResponse({ success: true, data: { serviceRequestId: 'REQ-UPD' } });
+      }
+      if (u.pathname.endsWith('/remoteService/status.json') || u.pathname.endsWith('/vehicleStatus/locationStatus.json')) {
+        if (poll502Once) {
+          poll502Once = false;
+          return makeResponse('<h1>502 Bad Gateway</h1>', { status: 502 });
+        }
+        return makeResponse({ success: true, data: { remoteServiceState: 'finished', success: true, result: { longitude: -77.0, latitude: 38.9 } } });
+      }
+      return makeResponse({ success: true });
+    },
+    sleepImpl: instantSleep,
+  });
+  await mvCtrl.connect();
+  // Concurrent fetch(VIN_A) & lock(VIN_B): sessionLock keeps VIN_A telemetry intact, mid-poll 502 does not re-POST lock
+  await Promise.all([mvCtrl.fetch('VIN_A', true), mvCtrl.lock('VIN_B')]);
+  const infoA = await mvCtrl.getData('VIN_A');
+  assert.equal(infoA.vehicle_status[sc.ODOMETER], null, 'Empty odometer string must map to BAD_ODOMETER (null), not 0, and must not receive VIN_B 222');
+  assert.equal(infoA.vehicle_status[sc.DOOR_FRONT_LEFT_POSITION], 'CLOSED', 'VIN_A door state must not be corrupted by VIN_B');
+  assert.equal(lockExecCount, 1, 'Mid-poll 502 must continue polling same reqId without re-POSTing execute.json');
+
+  poll502Once = true;
+  await mvCtrl.update('VIN_A', true);
+  assert.equal(updateExecCount, 1, 'Mid-poll 502 on locateStatus must not re-wake vehicle DCM');
+
+  presetFailMode = true;
+  await mvCtrl.fetch('VIN_A', true);
+  assert.deepEqual(await mvCtrl.listClimatePresetNames('VIN_A'), ['Full Heat'], 'Failed climate preset fetch must preserve cached presets');
+
+  // 2k. getVehicleStatus retries InvalidToken/401, returns false on persistent fail without advancing last_fetch,
+  //     TPMS ignores BAD_TIRE_PRESSURE (32767) & preserves 0 PSI, resetSessionIfEpoch ignores stale epoch.
+  let vsCalls = 0;
+  let vsFailHard = false;
+  const tpmsCtrl = new Controller('u@e.com', 'p', 12345, '1234', 'dev', {
+    fetchImpl: async (urlStr) => {
+      const u = new URL(urlStr);
+      if (u.pathname.endsWith('/login.json')) {
+        return makeResponse(
+          { success: true, data: { deviceRegistered: true, vehicles: [{ vin: 'TPMS_VIN' }] } },
+          { headers: { 'set-cookie': 'JSESSIONID=TPMS_TOK; Path=/; Secure' } },
+        );
+      }
+      if (u.pathname.endsWith('/selectVehicle.json')) {
+        return makeResponse({
+          success: true,
+          data: {
+            vin: 'TPMS_VIN',
+            nickname: 'TPMS',
+            modelYear: '2025',
+            modelName: 'Outback',
+            features: ['g2', 'TPMS_MIL'],
+            subscriptionFeatures: ['SAFETY'],
+            subscriptionStatus: 'ACTIVE',
+          },
+        });
+      }
+      if (u.pathname.endsWith('/validateSession.json')) return makeResponse({ success: true });
+      if (u.pathname.endsWith('/vehicleStatus.json')) {
+        vsCalls++;
+        if (vsFailHard) {
+          return makeResponse({ success: false, errorCode: apiConst.API_ERROR_INVALID_TOKEN });
+        }
+        if (vsCalls === 1) {
+          return makeResponse({ success: false, errorCode: apiConst.API_ERROR_INVALID_TOKEN });
+        }
+        return makeResponse({
+          success: true,
+          data: {
+            odometerValue: 500,
+            tirePressureFrontLeftPsi: 35.2,
+            tirePressureFrontRightPsi: 0,
+            tirePressureRearLeftPsi: 32767,
+            tirePressureRearRightPsi: '32767',
+          },
+        });
+      }
+      return makeResponse({ success: true });
+    },
+    sleepImpl: instantSleep,
+  });
+  await tpmsCtrl.connect();
+  const epoch1 = tpmsCtrl.getSessionEpoch();
+  assert.equal(await tpmsCtrl.fetch('TPMS_VIN', true), true, 'getVehicleStatus must retry InvalidToken once');
+  assert.equal(vsCalls, 2);
+  const tpmsData = await tpmsCtrl.getData('TPMS_VIN');
+  assert.equal(tpmsData.vehicle_status[sc.TIRE_PRESSURE_FL], 35.2);
+  assert.equal(tpmsData.vehicle_status[sc.TIRE_PRESSURE_FR], 0, '0 PSI flat tire must not be masked');
+  assert.equal(tpmsData.vehicle_status[sc.TIRE_PRESSURE_RL], null, 'Numeric 32767 BAD_TIRE_PRESSURE must map to null');
+  assert.equal(tpmsData.vehicle_status[sc.TIRE_PRESSURE_RR], null, 'String 32767 BAD_TIRE_PRESSURE must map to null');
+
+  // Stale epoch reset must NOT clear active session
+  const epochAfter = tpmsCtrl.getSessionEpoch();
+  await tpmsCtrl.resetSessionIfEpoch(epoch1 - 1);
+  assert.equal(tpmsCtrl.getSessionEpoch(), epochAfter, 'Stale expectedEpoch must not reset newer session');
+
+  // Persistent vehicleStatus failure returns false and does not advance last_fetch
+  const prevFetchDate = new Date(0);
+  tpmsData.last_fetch = prevFetchDate;
+  vsFailHard = true;
+  assert.equal(await tpmsCtrl.fetch('TPMS_VIN', true), false);
+  assert.equal(tpmsData.last_fetch.getTime(), prevFetchDate.getTime(), 'Failed fetch must not advance last_fetch');
+
   console.log('   ✓ Connection & Controller protocol, redirect, retry, and abort tests passed');
 }
 
@@ -689,6 +993,12 @@ async function testSubaruClientIntegration() {
         if (u.pathname.endsWith('/login.json')) {
           state.connectCalled = true;
           state.events.push({ type: 'login' });
+          if (state.perm401) {
+            return makeResponse(
+              '<!DOCTYPE html><html><body><h1>Oops! AdminPortal</h1></body></html>',
+              { status: 401 },
+            );
+          }
           return makeResponse(
             {
               success: true,
@@ -1219,6 +1529,91 @@ async function testSubaruClientIntegration() {
       assert.equal(await cStale.start(), true);
       await cStale.stop();
       assert.equal(fs.existsSync(sessionFilePath), false);
+
+      // Propagation timeout after OTP acceptance persists consumed hash and never re-submits OTP
+      resetFiles();
+      let propVerifyCount = 0;
+      const propClient = new SubaruClient(
+        logger,
+        {
+          platform: 'SubaruLink',
+          name: 'SubaruLink',
+          username: 'needs2fa@example.com',
+          password: 'secret',
+          pin: '1234',
+          deviceId: 1730009999,
+          twoFactorCode: '654321',
+        },
+        tmpDir,
+        {
+          fetchImpl: async (urlStr) => {
+            const u = new URL(urlStr);
+            if (u.pathname.endsWith('/login.json')) {
+              return makeResponse({ success: true, data: { deviceRegistered: false, vehicles: [] } });
+            }
+            if (u.pathname.endsWith('/twoStepAuthVerify.json')) {
+              propVerifyCount++;
+              return makeResponse({ success: true });
+            }
+            return makeResponse({ success: true, data: {} });
+          },
+          sleepImpl: instantSleep,
+        },
+      );
+      assert.equal(await propClient.start(), false);
+      assert.equal(propVerifyCount, 1, 'OTP accepted before propagation timeout must not be re-submitted');
+      const savedCfg = JSON.parse(fs.readFileSync(stateFilePath, 'utf8'));
+      assert.equal(savedCfg.consumed_2fa_code_hash, computeConsumed2faCodeHash(1730009999, '654321'));
+      await propClient.stop();
+
+      // Pre-connect 2FA InvalidCredentials during propagation poll must not double login attempts
+      resetFiles();
+      const bBadPwd = createMockBackend({ registered: false });
+      const cPrep = new SubaruClient(
+        logger,
+        {
+          platform: 'SubaruLink',
+          name: 'SubaruLink',
+          username: 'needs2fa@example.com',
+          password: 'secret',
+          pin: '1234',
+          twoFactorContactMethod: 'email',
+        },
+        tmpDir,
+        { fetchImpl: bBadPwd.fetchImpl, sleepImpl: instantSleep },
+      );
+      await cPrep.start();
+      await cPrep.stop();
+      let badPwdLoginCount = 0;
+      const cBadPwd = new SubaruClient(
+        logger,
+        {
+          platform: 'SubaruLink',
+          name: 'SubaruLink',
+          username: 'needs2fa@example.com',
+          password: 'wrong',
+          pin: '1234',
+          twoFactorCode: '654321',
+        },
+        tmpDir,
+        {
+          fetchImpl: async (urlStr) => {
+            const u = new URL(urlStr);
+            if (u.pathname.endsWith('/twoStepAuthVerify.json')) return makeResponse({ success: true });
+            if (u.pathname.endsWith('/login.json')) {
+              badPwdLoginCount++;
+              return makeResponse({ success: false, errorCode: apiConst.API_ERROR_INVALID_CREDENTIALS });
+            }
+            return makeResponse({ success: true });
+          },
+          sleepImpl: instantSleep,
+        },
+      );
+      const badPwdRes = await cBadPwd.startDetailed();
+      assert.equal(badPwdRes.ready, false);
+      assert.equal(badPwdRes.retryable, false);
+      assert.equal(badPwdLoginCount, 1, 'InvalidCredentials during pre-connect 2FA must not fall through to second login');
+      await cBadPwd.stop();
     }
 
     // 3g. Interactive initialize() / request2fa() / submit2fa()
@@ -1314,6 +1709,85 @@ async function testSubaruClientIntegration() {
       );
       assert.equal(unlockCmd.body[sc.WHICH_DOOR], sc.DRIVERS_DOOR);
 
+      // Non-forced telemetry poll before fetchInterval returns null (does not replay stale state)
+      assert.equal(await client.getTelemetry('JF2BTANC0R0000001', { force: false }), null);
+
+      // -64 externalTemp must not shadow valid fallback temp; numeric 16383 filtered
+      const sentinelClient = new SubaruClient(
+        logger,
+        {
+          platform: 'SubaruLink',
+          name: 'SubaruLink',
+          username: 'driver@example.com',
+          password: 'secret',
+          pin: '1234',
+        },
+        tmpDir,
+        {
+          fetchImpl: async (urlStr) => {
+            const u = new URL(urlStr);
+            if (u.pathname.endsWith('/login.json')) {
+              return makeResponse({ success: true, data: { deviceRegistered: true, vehicles: [{ vin: 'JF2BTANC0R0000001' }] } });
+            }
+            if (u.pathname.endsWith('/selectVehicle.json')) {
+              return makeResponse({
+                success: true,
+                data: {
+                  vin: 'JF2BTANC0R0000001',
+                  nickname: 'Outback',
+                  modelYear: '2025',
+                  modelName: 'Outback',
+                  features: ['g2'],
+                  subscriptionFeatures: ['REMOTE'],
+                  subscriptionStatus: 'ACTIVE',
+                },
+              });
+            }
+            if (u.pathname.endsWith('/validateSession.json')) return makeResponse({ success: true });
+            if (u.pathname.endsWith('/vehicleStatus.json')) {
+              return makeResponse({ success: true, data: { odometerValue: 100, distanceToEmptyFuelMiles10s: 16383, externalTemp: 21 } });
+            }
+            if (u.pathname.endsWith('/condition/execute.json')) {
+              return makeResponse({ success: true, data: { result: { externalTemp: -64, remainingFuelPercent: 16383 } } });
+            }
+            return makeResponse({ success: true });
+          },
+          sleepImpl: instantSleep,
+        },
+      );
+      assert.equal(await sentinelClient.start(), true);
+      const sentTel = await sentinelClient.getTelemetry('JF2BTANC0R0000001', { force: true });
+      assert.equal(sentTel.external_temp, 21, '-64 in condition must fall back to vehicleStatus externalTemp');
+      assert.equal(sentTel.dist_to_empty, null, 'Numeric 16383 sentinel must map to null');
+      assert.equal(sentTel.remaining_fuel_percent, null, 'Numeric 16383 fuel sentinel must map to null');
+      await sentinelClient.stop();
+
+      // Concurrent stop() during initialize() must not throw TypeError or mark initialized=true
+      let resolveSlowLogin;
+      const raceClient = new SubaruClient(
+        logger,
+        {
+          platform: 'SubaruLink',
+          name: 'SubaruLink',
+          username: 'driver@example.com',
+          password: 'secret',
+          pin: '1234',
+        },
+        tmpDir,
+        {
+          fetchImpl: async () => new Promise((r) => { resolveSlowLogin = r; }),
+          sleepImpl: instantSleep,
+        },
+      );
+      const initPromise = raceClient.startDetailed();
+      await waitFor(() => Boolean(resolveSlowLogin));
+      const stopPromise = raceClient.stop();
+      resolveSlowLogin(makeResponse({ success: true, data: { deviceRegistered: true, vehicles: [] } }));
+      const raceRes = await initPromise;
+      await stopPromise;
+      assert.equal(raceRes.ready, false);
+      assert.equal(raceRes.retryable, false);
+
       // Transient HTTP 401 -> resetSession() retry succeeds
       backend.state.transient401Once = true;
       const recovered = await client.getTelemetry('JF2BTANC0R0000001', { force: true });
@@ -1327,7 +1801,7 @@ async function testSubaruClientIntegration() {
           const clean = formatLogError(err);
           assert.ok(!clean.includes('<!DOCTYPE'));
           assert.ok(!clean.includes('JSESSIONID'));
-          assert.ok(clean.includes('/validateSession.json'));
+          assert.ok(clean.includes('/login.json'));
           return true;
         },
       );
@@ -1523,6 +1997,58 @@ async function testHomebridgeV2CachedAccessoryRestart() {
     const sanitizedNested = formatLogError(new Error(nestedHtmlErr));
     assert.ok(!sanitizedNested.includes('<') && !sanitizedNested.includes('>'));
     assert.ok(sanitizedNested.includes('502'));
+
+    const fragmentErr = 'HTTP 503: <body><h1>503 Service Unavailable</h1><script>alert(1)</script></body> [/g2v33/login.json]';
+    const sanitizedFrag = formatLogError(new Error(fragmentErr));
+    assert.ok(!sanitizedFrag.includes('<') && !sanitizedFrag.includes('>') && !sanitizedFrag.includes('alert(1)'));
+    assert.ok(sanitizedFrag.includes('503 Service Unavailable'));
+
+    // Non-array additionalPresets & bounded polling intervals (no 32-bit timer overflow) + non-remote wake skip + startup retry
+    const retryApi = new HomebridgeAPI();
+    const retryPlat = new SubaruLinkPlatform(
+      createSilentLogger(),
+      {
+        platform: 'SubaruLink',
+        name: 'SubaruLink',
+        username: 'driver@example.com',
+        password: 'secret',
+        pin: '1234',
+        additionalPresets: 'not-an-array',
+        fetchIntervalMinutes: 999999,
+        updateIntervalMinutes: 43200,
+      },
+      retryApi,
+    );
+    retryPlat.bridge = {
+      startDetailed: async () => ({ ready: false, retryable: true }),
+      start: async () => false,
+      stop: async () => {},
+    };
+    await retryPlat['initializePlatform']();
+    assert.ok(retryPlat['retryTimer'], 'Transient boot failure must schedule retry timer');
+    retryApi.emit('shutdown');
+    assert.equal(retryPlat['retryTimer'], undefined, 'Shutdown must clear retry timer');
+
+    const nonRemotePlat = new SubaruLinkPlatform(
+      createSilentLogger(),
+      {
+        platform: 'SubaruLink',
+        name: 'SubaruLink',
+        username: 'driver@example.com',
+        password: 'secret',
+        pin: '1234',
+        updateIntervalMinutes: 43200,
+      },
+      new HomebridgeAPI(),
+    );
+    nonRemotePlat['setupPollingTimers']([{ ...vehicle, has_remote: false }]);
+    assert.equal(nonRemotePlat['wakeTimer'], undefined, 'wakeTimer must not be created for non-remote vehicles');
+    clearInterval(nonRemotePlat['pollTimer']);
+    nonRemotePlat.commandQueue.dispose();
+
+    const nonArrAcc = new api.platformAccessory('SafePreset', api.hap.uuid.generate('safe-preset'));
+    const nonArrHandler = new SubaruVehicleAccessory(retryPlat, nonArrAcc, vehicle);
+    nonArrHandler.dispose();
 
     logger.logs.length = 0;
     platform.bridge.getTelemetry = async () => {
@@ -1948,6 +2474,14 @@ async function testFireAndForgetCommands() {
     assert.equal(lockCurrent.value, Characteristic.LockCurrentState.SECURED);
     assert.equal(lockTarget.value, Characteristic.LockTargetState.SECURED);
 
+    // Flash Lights & Horn Off when already Off must NOT send commands
+    const lightsSvc = accessory.getServiceById(Service.Switch, 'flash-lights');
+    const hornSvc = accessory.getServiceById(Service.Switch, 'panic-horn');
+    if (lightsSvc) await lightsSvc.getCharacteristic(Characteristic.On).setValue(false);
+    if (hornSvc) await hornSvc.getCharacteristic(Characteristic.On).setValue(false);
+    await flushMicrotasks();
+    assert.equal(deferred.calls.length, 0, 'Lights/horn Off when already Off must not send commands');
+
     // Inactive preset switch receiving Off must NOT send remote_stop (when off or while another preset runs)
     await resCoolOn.setValue(false);
     await flushMicrotasks();
@@ -2042,11 +2576,125 @@ async function testFireAndForgetCommands() {
       'Stale slower poll must not overwrite newer wake telemetry',
     );
 
+    // Null telemetry (non-forced poll skipped) must not overwrite confirmed UNSECURED lock state
+    await lockTarget.setValue(Characteristic.LockTargetState.UNSECURED);
+    await waitFor(() => deferred.pending.length >= 1);
+    deferred.pending.shift().resolve(true);
+    await handler['lockRunner'].whenIdle();
+    await flushMicrotasks();
+    assert.equal(lockCurrent.value, Characteristic.LockCurrentState.UNSECURED);
+
+    platform.bridge.getTelemetry = async () => null;
+    await handler.refreshTelemetry({ wake: false, force: false });
+    assert.equal(lockCurrent.value, Characteristic.LockCurrentState.UNSECURED, 'Skipped null telemetry must keep UNSECURED state');
+
+    // Concurrent refreshTelemetry started BEFORE lock must not overwrite confirmed lock state
+    let resolvePreLockTel;
+    platform.bridge.getTelemetry = () => new Promise((r) => { resolvePreLockTel = r; });
+    const preLockTelPromise = handler.refreshTelemetry({ force: true });
+    await waitFor(() => Boolean(resolvePreLockTel));
+    await lockTarget.setValue(Characteristic.LockTargetState.SECURED);
+    await waitFor(() => deferred.pending.length >= 1);
+    deferred.pending.shift().resolve(true);
+    await handler['lockRunner'].whenIdle();
+    await flushMicrotasks();
+    assert.equal(lockCurrent.value, Characteristic.LockCurrentState.SECURED);
+    resolvePreLockTel({ vin: vehicle.vin, doors: {}, windows: {}, locks: { front_left_lock: 'UNLOCKED' }, raw: {} });
+    await preLockTelPromise;
+    assert.equal(lockCurrent.value, Characteristic.LockCurrentState.SECURED, 'Stale pre-lock telemetry must not revert lock state');
+
+    // Unlock Tailgate must update stateful Doors LockMechanism to UNSECURED
+    platform.config.exposeTailgateUnlockSwitch = true;
+    const accTg = new api.platformAccessory(vehicle.name, api.hap.uuid.generate(`tg-${vehicle.vin}`));
+    const hTg = new SubaruVehicleAccessory(platform, accTg, vehicle);
+    const tgSvc = accTg.getServiceById(Service.Switch, 'unlock-tailgate');
+    const tgLock = accTg.getServiceById(Service.LockMechanism, 'lock-doors');
+    await tgSvc.getCharacteristic(Characteristic.On).setValue(true);
+    await waitFor(() => deferred.pending.length >= 1);
+    deferred.pending.shift().resolve(true);
+    await hTg['tailgateRunner'].whenIdle();
+    await flushMicrotasks();
+    assert.equal(tgLock.getCharacteristic(Characteristic.LockCurrentState).value, Characteristic.LockCurrentState.UNSECURED);
+    assert.equal(tgLock.getCharacteristic(Characteristic.LockTargetState).value, Characteristic.LockTargetState.UNSECURED);
+    hTg.dispose();
+
+    // Horn auto-off timer is scheduled when Horn turns On and cleared on dispose()
+    platform.config.exposeHornSwitch = true;
+    const accHorn = new api.platformAccessory(vehicle.name, api.hap.uuid.generate(`horn-${vehicle.vin}`));
+    const hHorn = new SubaruVehicleAccessory(platform, accHorn, vehicle);
+    const hHornSvc = accHorn.getServiceById(Service.Switch, 'panic-horn');
+    await hHornSvc.getCharacteristic(Characteristic.On).setValue(true);
+    await waitFor(() => deferred.pending.length >= 1);
+    deferred.pending.shift().resolve(true);
+    await hHorn['hornRunner'].whenIdle();
+    await flushMicrotasks();
+    assert.equal(hHornSvc.getCharacteristic(Characteristic.On).value, true);
+    assert.ok(hHorn['hornTimer'], 'Confirmed Horn On must schedule auto-off timer');
+    hHorn.dispose();
+    assert.equal(hHorn['hornTimer'], undefined);
+
     handler.dispose();
     platform.commandQueue.dispose();
   }
 
-  // 6c. Opt-in stateless buttons mode: immediate return, dedupe, self-reset, no LockMechanism
+  // 6c. Preset-switch scene (Full Heat = Off, Full Cool = On) cancels pending stop without sending remote_stop
+  {
+    const logger = createSilentLogger();
+    const deferred = createDeferredBridge();
+    const platform = new SubaruLinkPlatform(
+      logger,
+      {
+        platform: 'SubaruLink',
+        name: 'SubaruLink',
+        commandGapSeconds: 0,
+        commandBatchWindowMs: 40,
+        additionalPresets: ['Full Cool'],
+        useStatelessButtons: false,
+      },
+      api,
+    );
+    platform.bridge = deferred.bridge;
+
+    const accessory = new api.platformAccessory(vehicle.name, api.hap.uuid.generate(`scene-switch-${vehicle.vin}`));
+    const handler = new SubaruVehicleAccessory(platform, accessory, vehicle);
+    const resPrimary = accessory.getServiceById(Service.Switch, 'remote-start-primary');
+    const resCool = accessory.getServiceById(Service.Switch, 'remote-start-full-cool');
+
+    // Start Full Heat first
+    await resPrimary.getCharacteristic(Characteristic.On).setValue(true);
+    await waitFor(() => deferred.pending.length >= 1);
+    deferred.pending.shift().resolve(true);
+    await handler['engineRunner'].whenIdle();
+    await platform.commandQueue.whenIdle();
+
+    // Scene delivers Full Heat = Off, then 2ms later Full Cool = On
+    await resPrimary.getCharacteristic(Characteristic.On).setValue(false);
+    await resCool.getCharacteristic(Characteristic.On).setValue(true);
+    await waitFor(() => deferred.pending.length >= 1);
+    deferred.pending.shift().resolve(true);
+    await handler['engineRunner'].whenIdle();
+    await platform.commandQueue.whenIdle();
+
+    assert.deepEqual(
+      deferred.calls.map((c) => c.command),
+      ['remote_start', 'remote_start'],
+      'Switching presets in a scene must not send remote_stop between starts',
+    );
+
+    // Cancelling pendingStopTimer by re-asserting true on same already-running preset syncs HAP back to On
+    await resCool.getCharacteristic(Characteristic.On).setValue(false);
+    assert.equal(resCool.getCharacteristic(Characteristic.On).value, false);
+    await resCool.getCharacteristic(Characteristic.On).setValue(true);
+    await flushMicrotasks();
+    assert.equal(resCool.getCharacteristic(Characteristic.On).value, true, 'Cancelling pendingStopTimer must sync switch back to On');
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(deferred.calls.length, 2, 'Cancelling pendingStopTimer must not send remote_start or remote_stop');
+
+    handler.dispose();
+    platform.commandQueue.dispose();
+  }
+
+  // 6d. Opt-in stateless buttons mode: immediate return, dedupe, self-reset, no LockMechanism
   {
     const logger = createSilentLogger();
     const deferred = createDeferredBridge();

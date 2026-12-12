@@ -137,6 +137,7 @@
         "type": "integer",
         "default": 15,
         "minimum": 5,
+        "maximum": 1440,
         "description": "How often to read Subaru's cached vehicle status. Does not wake the car or use the 12V battery."
       },
       "updateIntervalMinutes": {
@@ -144,6 +145,7 @@
         "type": "integer",
         "default": 0,
         "minimum": 0,
+        "maximum": 10080,
         "description": "Leave at 0 for normal use. Waking the car on a schedule drains the 12V battery if the vehicle sits parked for days; if enabled, use 60+ minutes (120+ recommended)."
       },
       "twoFactorContactMethod": {

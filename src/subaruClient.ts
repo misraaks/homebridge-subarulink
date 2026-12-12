@@ -7,6 +7,7 @@ import {
   DiscoveredVehicle,
   formatLogError,
   maskIdentifier,
+  parseBoundedNumber,
   SubaruLinkConfig,
   SubaruRemoteCommand,
   VehicleTelemetry,
@@ -17,14 +18,17 @@ import {
   Controller,
   CookieJar,
   FetchLike,
+  IncompleteCredentials,
   InvalidCredentials,
   InvalidPIN,
   isAbortError,
   PINLockoutProtect,
+  RemoteServiceFailure,
   sc,
   StoredCookie,
   SUBARULINK_PORT_VERSION,
   SubaruException,
+  TwoFactorAcceptedPendingPropagation,
   VehicleInfo,
   VehicleNotSupported,
 } from './subarulink';
@@ -238,7 +242,7 @@ function firstValid(...candidates: unknown[]): unknown {
     if (val === null || val === undefined) {
       continue;
     }
-    if (typeof val === 'string' && BAD_NUMERIC_STRINGS.has(val.trim().toUpperCase())) {
+    if (BAD_NUMERIC_STRINGS.has(String(val).trim().toUpperCase())) {
       continue;
     }
     if (sc.BAD_SENSOR_VALUES.includes(val as string | number | null)) {
@@ -253,6 +257,9 @@ function toFiniteNumber(val: unknown): number | null {
   if (val === null || val === undefined || typeof val === 'boolean') {
     return null;
   }
+  if (typeof val === 'string' && val.trim() === '') {
+    return null;
+  }
   const num = Number(val);
   return Number.isFinite(num) ? num : null;
 }
@@ -260,9 +267,12 @@ function toFiniteNumber(val: unknown): number | null {
 function isTransientAuthOrGatewayError(err: unknown): boolean {
   if (
     isAbortError(err) ||
+    err instanceof IncompleteCredentials ||
     err instanceof InvalidCredentials ||
     err instanceof InvalidPIN ||
     err instanceof PINLockoutProtect ||
+    err instanceof RemoteServiceFailure ||
+    err instanceof TwoFactorAcceptedPendingPropagation ||
     err instanceof VehicleNotSupported
   ) {
     return false;
@@ -552,11 +562,11 @@ export class SubaruClient {
       const country = String(this.config.country ?? sc.COUNTRY_USA).toUpperCase();
       const deviceId = this.resolveDeviceId();
       const deviceName = String(this.config.deviceName ?? 'homebridge-subarulink');
-      const fetchIntervalSeconds = Math.max(60, (this.config.fetchIntervalMinutes ?? 15) * 60);
+      const fetchMinutes = parseBoundedNumber(this.config.fetchIntervalMinutes, 15, 5, 1440);
+      const fetchIntervalSeconds = Math.max(60, fetchMinutes * 60 - 30);
+      const updateMinutes = parseBoundedNumber(this.config.updateIntervalMinutes, 0, 0, 10080);
       const updateIntervalSeconds =
-        this.config.updateIntervalMinutes && this.config.updateIntervalMinutes > 0
-          ? Math.max(300, this.config.updateIntervalMinutes * 60)
-          : sc.POLL_INTERVAL;
+        updateMinutes > 0 ? Math.max(300, updateMinutes * 60) : sc.POLL_INTERVAL;
 
       this.persistStateFile(deviceId);
 
@@ -572,18 +582,29 @@ export class SubaruClient {
         computeConsumed2faCodeHash(deviceId, rawTwoFaCode) === consumedHash;
       const effectiveTwoFaCode = isConsumedCode ? '' : rawTwoFaCode;
 
-      this.cookieJar = new CookieJar();
-      this.ctrl = new Controller(username, password, deviceId, pin, deviceName, {
+      const signal = this.abortController.signal;
+      const ensureNotStopped = () => {
+        if (this.stopping || signal.aborted) {
+          const err = new Error('Operation aborted');
+          err.name = 'AbortError';
+          throw err;
+        }
+      };
+
+      const cookieJar = new CookieJar();
+      const ctrl = new Controller(username, password, deviceId, pin, deviceName, {
         country,
         updateInterval: updateIntervalSeconds,
         fetchInterval: fetchIntervalSeconds,
-        cookieJar: this.cookieJar,
+        cookieJar,
         fetchImpl: this.options?.fetchImpl,
         sleepImpl: this.options?.sleepImpl,
         timeoutMs: this.options?.timeoutMs,
-        signal: this.abortController.signal,
+        signal,
         logger: this.log,
       });
+      this.cookieJar = cookieJar;
+      this.ctrl = ctrl;
 
       let deferClearSession = false;
 
@@ -592,7 +613,7 @@ export class SubaruClient {
         const pendingMeta = this.loadPending2faSessionIntoJar(username, country, deviceId);
         if (pendingMeta !== null) {
           if (!/^[0-9]{6}$/.test(effectiveTwoFaCode)) {
-            this.cookieJar.clear();
+            cookieJar.clear();
             return {
               status: '2fa_failed',
               deviceId,
@@ -604,23 +625,37 @@ export class SubaruClient {
 
           let preConnectOk: boolean | null = null;
           try {
-            preConnectOk = await this.ctrl.submitAuthCode(effectiveTwoFaCode);
+            preConnectOk = await ctrl.submitAuthCode(effectiveTwoFaCode);
+            ensureNotStopped();
           } catch (err) {
-            if (isAbortError(err)) {
+            if (isAbortError(err) || err instanceof InvalidCredentials) {
               throw err;
+            }
+            if (err instanceof TwoFactorAcceptedPendingPropagation) {
+              this.persistStateFile(
+                deviceId,
+                computeConsumed2faCodeHash(deviceId, effectiveTwoFaCode),
+              );
+              this.clearPending2faSession();
+              return {
+                status: 'failed',
+                deviceId,
+                deviceRegistered: false,
+                message: err.message,
+              };
             }
             this.log.debug(
               `Pre-connect 2FA verify fell back to fresh login: ${formatLogError(err)}`,
             );
-            this.cookieJar.clear();
+            cookieJar.clear();
             deferClearSession = true;
           }
 
           if (preConnectOk === true) {
             this.persistStateFile(deviceId, computeConsumed2faCodeHash(deviceId, effectiveTwoFaCode));
             this.clearPending2faSession();
-            const connected =
-              this.ctrl.getVehicles().length > 0 ? true : await this.ctrl.connect();
+            const connected = ctrl.getVehicles().length > 0 ? true : await ctrl.connect();
+            ensureNotStopped();
             this.initialized = Boolean(connected);
             return {
               status: this.initialized ? 'connected' : 'failed',
@@ -643,13 +678,14 @@ export class SubaruClient {
         }
       }
 
-      let connected = await this.ctrl.connect();
+      let connected = await ctrl.connect();
+      ensureNotStopped();
       if (deferClearSession) {
         this.clearPending2faSession();
       }
 
-      if (!this.ctrl.deviceRegistered) {
-        const contactMethods = usableContactMethods(this.ctrl.contactMethods);
+      if (!ctrl.deviceRegistered) {
+        const contactMethods = usableContactMethods(ctrl.contactMethods);
 
         if (effectiveTwoFaCode) {
           if (!/^[0-9]{6}$/.test(effectiveTwoFaCode)) {
@@ -665,10 +701,24 @@ export class SubaruClient {
           let ok = false;
           let failMsg = 'Submitted 2FA code was rejected by MySubaru.';
           try {
-            ok = await this.ctrl.submitAuthCode(effectiveTwoFaCode);
+            ok = await ctrl.submitAuthCode(effectiveTwoFaCode);
+            ensureNotStopped();
           } catch (err) {
-            if (isAbortError(err)) {
+            if (isAbortError(err) || err instanceof InvalidCredentials) {
               throw err;
+            }
+            if (err instanceof TwoFactorAcceptedPendingPropagation) {
+              this.persistStateFile(
+                deviceId,
+                computeConsumed2faCodeHash(deviceId, effectiveTwoFaCode),
+              );
+              this.clearPending2faSession();
+              return {
+                status: 'failed',
+                deviceId,
+                deviceRegistered: false,
+                message: err.message,
+              };
             }
             ok = false;
             failMsg = `Failed to submit 2FA verification code: ${formatLogError(err)}`;
@@ -677,7 +727,8 @@ export class SubaruClient {
           if (ok) {
             this.persistStateFile(deviceId, computeConsumed2faCodeHash(deviceId, effectiveTwoFaCode));
             this.clearPending2faSession();
-            connected = this.ctrl.getVehicles().length > 0 ? true : await this.ctrl.connect();
+            connected = ctrl.getVehicles().length > 0 ? true : await ctrl.connect();
+            ensureNotStopped();
             this.initialized = Boolean(connected);
             return {
               status: this.initialized ? 'connected' : 'failed',
@@ -732,7 +783,8 @@ export class SubaruClient {
 
           let reqOk = false;
           try {
-            reqOk = await this.ctrl.requestAuthCode(resolvedMethod);
+            reqOk = await ctrl.requestAuthCode(resolvedMethod);
+            ensureNotStopped();
           } catch (err) {
             if (isAbortError(err)) {
               throw err;
@@ -789,6 +841,7 @@ export class SubaruClient {
       }
 
       this.clearPending2faSession();
+      ensureNotStopped();
       this.initialized = Boolean(connected);
       return {
         status: this.initialized ? 'connected' : 'failed',
@@ -800,9 +853,10 @@ export class SubaruClient {
   }
 
   /**
-   * Starts the client and logs user-friendly status messages for Homebridge.
+   * Starts the client, logs user-friendly status messages for Homebridge, and
+   * indicates whether a failure is transient and worth retrying on a backoff timer.
    */
-  public async start(): Promise<boolean> {
+  public async startDetailed(): Promise<{ ready: boolean; retryable: boolean }> {
     try {
       const result = await this.initialize();
 
@@ -810,14 +864,14 @@ export class SubaruClient {
         this.log.warn(
           `MySubaru 2FA is required for Device ID ${maskIdentifier(result.deviceId)}. Available contact methods: ${this.formatContactMethods(result.contactMethods)}. Select "Email" or "SMS / Phone" under "2FA Contact Method" in plugin settings and restart Homebridge.`,
         );
-        return false;
+        return { ready: false, retryable: false };
       }
 
       if (result.status === '2fa_request_failed') {
         this.log.error(
           `${result.message || 'Failed to request MySubaru 2FA verification code.'} Available contact methods: ${this.formatContactMethods(result.contactMethods)}. Select "Email" or "SMS / Phone" under "2FA Contact Method" in plugin settings and restart Homebridge.`,
         );
-        return false;
+        return { ready: false, retryable: false };
       }
 
       if (result.status === '2fa_code_sent') {
@@ -832,7 +886,7 @@ export class SubaruClient {
             'Temporary 2FA session cookies could not be persisted to Homebridge storage; verification after restart will fall back to a fresh login.',
           );
         }
-        return false;
+        return { ready: false, retryable: false };
       }
 
       if (result.status === '2fa_pending') {
@@ -842,7 +896,7 @@ export class SubaruClient {
         this.log.warn(
           `A MySubaru 2FA code was recently requested via "${result.requestedMethod}"${dest}. Enter the 6-digit code in plugin settings and restart. To request a fresh code, set "2FA Contact Method" to "Not Set (Default)", restart, then re-select Email or SMS.`,
         );
-        return false;
+        return { ready: false, retryable: false };
       }
 
       if (result.status === '2fa_failed') {
@@ -851,26 +905,43 @@ export class SubaruClient {
         this.log.error(
           `${result.message || '2FA verification failed.'}${suffix} Fix any typo in "2FA 6-Digit Verification Code" and restart, or set "2FA Contact Method" to "Not Set (Default)" and restart to request a fresh code.`,
         );
-        return false;
+        return { ready: false, retryable: false };
       }
 
       if (result.status !== 'connected') {
-        this.log.error('Failed to connect to MySubaru API.');
-        return false;
+        this.log.error(result.message || 'Failed to connect to MySubaru API.');
+        return {
+          ready: false,
+          retryable: !result.message?.includes('did not propagate'),
+        };
       }
 
       this.log.info(
         `Connected to MySubaru API (v${result.version ?? SUBARULINK_PORT_VERSION}, Device ID: ${maskIdentifier(result.deviceId)})`,
       );
-      return true;
+      return { ready: true, retryable: false };
     } catch (err) {
       if (isAbortError(err) && this.stopping) {
         this.log.debug('MySubaru startup aborted during Homebridge shutdown.');
-        return false;
+        return { ready: false, retryable: false };
       }
       this.log.error(`Failed to initialize MySubaru client: ${formatLogError(err)}`);
-      return false;
+      const retryable = !(
+        err instanceof InvalidCredentials ||
+        err instanceof IncompleteCredentials ||
+        err instanceof InvalidPIN ||
+        err instanceof PINLockoutProtect ||
+        err instanceof VehicleNotSupported
+      );
+      return { ready: false, retryable };
     }
+  }
+
+  /**
+   * Starts the client and logs user-friendly status messages for Homebridge.
+   */
+  public async start(): Promise<boolean> {
+    return (await this.startDetailed()).ready;
   }
 
   /**
@@ -984,6 +1055,7 @@ export class SubaruClient {
   }
 
   private async callWithReconnectRetry<T>(fn: () => Promise<T>): Promise<T> {
+    const epochBefore = this.ctrl?.getSessionEpoch();
     try {
       return await fn();
     } catch (err) {
@@ -991,7 +1063,7 @@ export class SubaruClient {
         this.log.debug(
           `Transient MySubaru session/gateway error (${formatLogError(err)}); resetting session and retrying once...`,
         );
-        this.ctrl.resetSession();
+        await this.ctrl.resetSessionIfEpoch(epochBefore);
         return await fn();
       }
       throw err;
@@ -1048,7 +1120,15 @@ export class SubaruClient {
     const condRes = (rawApi?.condition?.data?.result ?? {}) as Record<string, unknown>;
     const vsData = (rawApi?.vehicleStatus?.data ?? {}) as Record<string, unknown>;
 
-    let tempC = toFiniteNumber(firstValid(condRes.externalTemp, vsData.externalTemp));
+    const validTempC = (raw: unknown): number | null => {
+      const val = toFiniteNumber(firstValid(raw));
+      if (val !== null && val !== -64 && val >= -60 && val <= 85) {
+        return Math.round(val * 10) / 10;
+      }
+      return null;
+    };
+
+    let tempC = validTempC(condRes.externalTemp) ?? validTempC(vsData.externalTemp);
     if (tempC === null) {
       const tempF = toFiniteNumber(
         firstValid(condRes.externalTempFahrenheit, vsData.externalTempFahrenheit),
@@ -1057,9 +1137,7 @@ export class SubaruClient {
         tempC = Math.round((((tempF - 32) * 5) / 9) * 10) / 10;
       }
     }
-    if (tempC !== null && tempC !== -64 && tempC >= -60 && tempC <= 85) {
-      result.externalTempC = Math.round(tempC * 10) / 10;
-    }
+    result.externalTempC = tempC;
 
     const battV = toFiniteNumber(firstValid(condRes.batteryVoltage, vsData.batteryVoltage));
     if (battV !== null && battV >= 5 && battV <= 20) {
@@ -1163,19 +1241,22 @@ export class SubaruClient {
   public async getTelemetry(
     vin: string,
     options: { wake?: boolean; force?: boolean } = {},
-  ): Promise<VehicleTelemetry> {
+  ): Promise<VehicleTelemetry | null> {
     const ctrl = this.ensureReady();
     const upper = vin.toUpperCase();
     const wake = Boolean(options.wake);
     const force = Boolean(options.force);
 
     if (wake) {
-      await this.callWithReconnectRetry(() => ctrl.update(upper, true));
+      await ctrl.update(upper, true);
       await this.callWithReconnectRetry(() => ctrl.fetch(upper, true));
     } else if (force) {
       await this.callWithReconnectRetry(() => ctrl.fetch(upper, true));
     } else {
-      await this.callWithReconnectRetry(() => ctrl.fetch(upper, false));
+      const fetched = await this.callWithReconnectRetry(() => ctrl.fetch(upper, false));
+      if (!fetched) {
+        return null;
+      }
     }
 
     const info = await ctrl.getData(upper);
@@ -1210,7 +1291,7 @@ export class SubaruClient {
 
       switch (command) {
         case 'lock':
-          return await this.callWithReconnectRetry(() => ctrl.lock(upper));
+          return await ctrl.lock(upper);
         case 'unlock': {
           const doorMode = String(args.door ?? 'ALL_DOORS').toUpperCase();
           const doorMap: Record<string, string> = {
@@ -1219,29 +1300,31 @@ export class SubaruClient {
             TAILGATE_DOOR: sc.TAILGATE_DOOR,
           };
           const targetDoor = doorMap[doorMode] ?? sc.ALL_DOORS;
-          return await this.callWithReconnectRetry(() => ctrl.unlock(upper, targetDoor));
+          return await ctrl.unlock(upper, targetDoor);
         }
         case 'remote_start': {
           const presetReq = String(args.preset ?? 'Full Heat').trim();
-          const available = await ctrl.listClimatePresetNames(upper);
+          const available = await this.callWithReconnectRetry(() =>
+            ctrl.listClimatePresetNames(upper),
+          );
           const canonical =
             available.find((p) => p.toLowerCase() === presetReq.toLowerCase()) ?? presetReq;
-          return await this.callWithReconnectRetry(() => ctrl.remoteStart(upper, canonical));
+          return await ctrl.remoteStart(upper, canonical);
         }
         case 'remote_stop':
-          return await this.callWithReconnectRetry(() => ctrl.remoteStop(upper));
+          return await ctrl.remoteStop(upper);
         case 'horn':
-          return await this.callWithReconnectRetry(() => ctrl.horn(upper));
+          return await ctrl.horn(upper);
         case 'horn_stop':
-          return await this.callWithReconnectRetry(() => ctrl.hornStop(upper));
+          return await ctrl.hornStop(upper);
         case 'lights':
-          return await this.callWithReconnectRetry(() => ctrl.lights(upper));
+          return await ctrl.lights(upper);
         case 'lights_stop':
-          return await this.callWithReconnectRetry(() => ctrl.lightsStop(upper));
+          return await ctrl.lightsStop(upper);
         case 'charge_start':
-          return await this.callWithReconnectRetry(() => ctrl.chargeStart(upper));
+          return await ctrl.chargeStart(upper);
         case 'update': {
-          const ok = await this.callWithReconnectRetry(() => ctrl.update(upper, true));
+          const ok = await ctrl.update(upper, true);
           if (ok) {
             await this.callWithReconnectRetry(() => ctrl.fetch(upper, true));
           }
