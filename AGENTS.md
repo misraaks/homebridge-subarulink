@@ -21,7 +21,7 @@
    - Squash merging and branch auto-deletion are enabled (`gh pr merge --auto --squash`).
 5. **Releases & `package.json` versioning:**
    - **Do not** bump `"version"` in `package.json` for routine bug fixes, refactors, docs, or CI chores unless explicitly cutting an npm release.
-   - Publishing is triggered by pushing a `vX.Y.Z` (stable) or `vX.Y.Z-(alpha|beta|rc).N` (prerelease) tag matching `package.json`'s `"version"`, which runs `.github/workflows/publish.yml` in the `npm-publish` GitHub Environment (tag-only, OIDC provenance) and creates the GitHub Release (`--prerelease` for prereleases). Stable `vX.Y.Z` tags must point to a commit reachable from `main`.
+   - Merging a new `"version"` in `package.json` (`X.Y.Z` for stable or `X.Y.Z-(alpha|beta|rc).N` for prereleases) into `main` triggers `.github/workflows/publish.yml`: Job 1 (`check`) detects whether the version is unpublished (skipping cleanly on Dependabot/routine PRs), and Job 2 (`publish`) pauses in the `npm-publish` GitHub Environment (`main`-only, required reviewer approval) before publishing with OIDC provenance (`--tag latest` or `--tag <alpha|beta|rc>`) and auto-creating the immutable `v*` tag and GitHub Release (`--prerelease` for prereleases).
 
 ## Security & Privacy Guardrails
 
