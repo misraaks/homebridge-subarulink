@@ -23,7 +23,6 @@ jobs:
       contents: read
     outputs:
       should_publish: ${{ steps.check.outputs.should_publish }}
-      version: ${{ steps.check.outputs.version }}
       tag: ${{ steps.check.outputs.tag }}
       dist_tag: ${{ steps.check.outputs.dist_tag }}
       is_prerelease: ${{ steps.check.outputs.is_prerelease }}
@@ -54,17 +53,29 @@ jobs:
             IS_PRERELEASE="false"
           fi
 
-          echo "version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "dist_tag=${DIST_TAG}" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
 
-          if npm view "${PKG_NAME}@${PKG_VERSION}" version >/dev/null 2>&1; then
+          HTTP_STATUS=$(node -e '
+            const pkg = process.argv[1];
+            const ver = process.argv[2];
+            const encodedPkg = encodeURIComponent(pkg).replace(/^%40/, "@");
+            const url = `https://registry.npmjs.org/${encodedPkg}/${encodeURIComponent(ver)}`;
+            fetch(url, { headers: { accept: "application/json" } })
+              .then((res) => { process.stdout.write(String(res.status)); })
+              .catch((err) => { console.error(err); process.exit(1); });
+          ' "$PKG_NAME" "$PKG_VERSION")
+
+          if [ "$HTTP_STATUS" = "200" ]; then
             echo "${PKG_NAME}@${PKG_VERSION} is already published on npm; skipping publish."
             echo "should_publish=false" >> "$GITHUB_OUTPUT"
-          else
+          elif [ "$HTTP_STATUS" = "404" ]; then
             echo "New version detected (${PKG_NAME}@${PKG_VERSION} -> npm tag '${DIST_TAG}', prerelease=${IS_PRERELEASE}); awaiting npm-publish approval."
             echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Unexpected HTTP ${HTTP_STATUS} querying npm registry for ${PKG_NAME}@${PKG_VERSION}"
+            exit 1
           fi
 
   publish:
@@ -129,7 +140,9 @@ jobs:
           '
 
       - name: Publish to npm with provenance
-        run: npm publish --provenance --access public --ignore-scripts --tag "${{ needs.check.outputs.dist_tag }}"
+        env:
+          DIST_TAG: ${{ needs.check.outputs.dist_tag }}
+        run: npm publish --provenance --access public --ignore-scripts --tag "$DIST_TAG"
 
       - name: Create GitHub Release and tag automatically
         env:
