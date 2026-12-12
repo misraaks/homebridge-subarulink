@@ -6,7 +6,7 @@ Thanks for your interest in improving `homebridge-subarulink`! To keep maintenan
 
 - **Small PRs welcome directly:** Bug fixes, telemetry edge-case fixes, log hygiene improvements, and documentation/typo fixes can be submitted directly as a Pull Request.
 - **Larger features—open an issue first:** Before writing code for new accessories, configuration options, or architectural changes, please [open an issue](https://github.com/misraaks/homebridge-subarulink/issues/new/choose) to confirm it fits the project scope.
-- **Upstream MySubaru API issues:** Vehicle protocol and MySubaru API communication are powered by [`G-Two/subarulink`](https://github.com/G-Two/subarulink). Issues with the underlying Subaru API itself belong upstream.
+- **Upstream MySubaru API parity:** The MySubaru Connected Services protocol in `src/subarulink/` is ported from [`G-Two/subarulink`](https://github.com/G-Two/subarulink) (`v0.7.21`, Apache-2.0). When Subaru changes mobile API endpoints or vehicle generation flags, we track and port upstream fixes cleanly into `src/subarulink/`.
 
 ## Safety & Privacy Rules (Required)
 
@@ -20,8 +20,7 @@ Prerequisites: **Node.js 22+** and **pnpm**.
 ```bash
 pnpm install
 pnpm run build
-pnpm run bootstrap   # Downloads an isolated Python >=3.14 venv into ./.runtime (first run only)
-pnpm test            # Runs the mocked end-to-end verification suite (no Subaru account needed)
+pnpm test            # Runs the 100% offline verification suite (no Subaru account needed)
 ```
 
 ## Submitting a Pull Request

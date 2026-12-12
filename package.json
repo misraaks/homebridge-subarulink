@@ -1,8 +1,8 @@
 {
   "name": "homebridge-subarulink",
   "displayName": "Homebridge SubaruLink",
-  "version": "1.0.5",
-  "description": "Self-contained Homebridge plugin for MySubaru Connected Services (Starlink) powered by G-Two/subarulink",
+  "version": "2.0.0-beta.1",
+  "description": "Zero-dependency native TypeScript Homebridge plugin for MySubaru Connected Services (STARLINK)",
   "author": {
     "name": "misraaks",
     "url": "https://github.com/misraaks"
@@ -37,7 +37,6 @@
     "clean": "node -e \"fs.rmSync('./dist', { recursive: true, force: true })\"",
     "build": "pnpm run clean && tsc",
     "prepublishOnly": "pnpm run build",
-    "bootstrap": "node scripts/bootstrap-python.mjs --runtime-dir ./.runtime",
     "watch": "tsc --watch",
     "auth": "node scripts/interactive-auth.mjs",
     "test": "node scripts/smoke-test.mjs",
@@ -45,16 +44,12 @@
   },
   "files": [
     "dist",
-    "python/*.py",
-    "scripts/bootstrap-python.mjs",
     "scripts/interactive-auth.mjs",
     "config.schema.json",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "NOTICE"
   ],
-  "peerDependencies": {
-    "homebridge": "^1.8.0 || ^2.0.0"
-  },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "homebridge": "^2.5.1",

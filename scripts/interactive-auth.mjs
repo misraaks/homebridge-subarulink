@@ -3,28 +3,39 @@
  * Optional Interactive CLI helper for testing credentials, migrating an existing
  * `subarulink.cfg`, or completing Two-Factor Authentication (2FA) interactively
  * from the Homebridge terminal.
+ *
+ * Usage:
+ *   node scripts/interactive-auth.mjs [--storage-path /path/to/homebridge]
  */
 
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { ensurePythonEnvironment, resolveDefaultStorageDir, resolveRuntimeDir } from './bootstrap-python.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
-const BRIDGE_SCRIPT = path.join(PLUGIN_ROOT, 'python', 'subaru_bridge.py');
+const DIST_CLIENT_PATH = path.join(PLUGIN_ROOT, 'dist', 'subaruClient.js');
 
-const rl = readline.createInterface({
-  input: process.stdin,
-  output: process.stdout,
-});
+const require = createRequire(import.meta.url);
 
-function ask(question) {
-  return new Promise((resolve) => rl.question(question, (ans) => resolve(ans.trim())));
+function resolveStorageDir(argv) {
+  const idx = argv.indexOf('--storage-path');
+  if (idx >= 0 && argv[idx + 1]) {
+    return path.resolve(argv[idx + 1]);
+  }
+  if (fs.existsSync('/var/lib/homebridge')) {
+    try {
+      fs.accessSync('/var/lib/homebridge', fs.constants.W_OK);
+      return '/var/lib/homebridge';
+    } catch {
+      // Not writable by current user; fall back to ~/.homebridge
+    }
+  }
+  return path.join(os.homedir(), '.homebridge');
 }
 
 function expandHome(inputPath) {
@@ -40,16 +51,52 @@ function expandHome(inputPath) {
   return inputPath;
 }
 
+function createConsoleLogger() {
+  const emit = (level) => (...args) => {
+    const msg = args.map(String).join(' ');
+    if (level === 'error') {
+      console.error(`[ERROR] ${msg}`);
+    } else if (level === 'warn') {
+      console.warn(`[WARN] ${msg}`);
+    } else if (level !== 'debug') {
+      console.log(`[INFO] ${msg}`);
+    }
+  };
+  return Object.assign(emit('info'), {
+    info: emit('info'),
+    warn: emit('warn'),
+    error: emit('error'),
+    debug: emit('debug'),
+    success: emit('info'),
+    log: emit('info'),
+  });
+}
+
+const rl = readline.createInterface({
+  input: process.stdin,
+  output: process.stdout,
+});
+
+function ask(question) {
+  return new Promise((resolve) => rl.question(question, (ans) => resolve(ans.trim())));
+}
+
 async function main() {
+  if (!fs.existsSync(DIST_CLIENT_PATH)) {
+    console.error('Missing compiled dist/subaruClient.js. Run `pnpm run build` first.');
+    process.exitCode = 1;
+    rl.close();
+    return;
+  }
+
+  const { SubaruClient } = require('../dist/subaruClient.js');
+
   console.log('==========================================================');
   console.log('  Homebridge SubaruLink - Interactive Setup & 2FA Helper  ');
   console.log('==========================================================\n');
 
-  const runtimeDir = resolveRuntimeDir();
-  const storageDir = path.join(resolveDefaultStorageDir(), 'subarulink');
-  const defaultCfgPath = path.join(storageDir, 'subarulink.cfg');
-
-  const pythonBin = ensurePythonEnvironment({ runtimeDir });
+  const storagePath = resolveStorageDir(process.argv.slice(2));
+  const defaultCfgPath = path.join(storagePath, 'subarulink', 'subarulink.cfg');
 
   const promptHint = fs.existsSync(defaultCfgPath)
     ? `Enter path to an existing subarulink.cfg [press Enter to use ${defaultCfgPath}, or type 'manual']: `
@@ -106,79 +153,42 @@ async function main() {
     }
   }
 
-  const proc = spawn(pythonBin, ['-u', BRIDGE_SCRIPT], {
-    stdio: ['pipe', 'pipe', 'inherit'],
-  });
-
-  let reqId = 1;
-  const pending = new Map();
-
-  let buffer = '';
-  proc.stdout.on('data', (chunk) => {
-    buffer += chunk.toString();
-    let idx;
-    while ((idx = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, idx).trim();
-      buffer = buffer.slice(idx + 1);
-      if (!line) continue;
-      try {
-        const msg = JSON.parse(line);
-        if (msg.id && pending.has(msg.id)) {
-          const { resolve, reject } = pending.get(msg.id);
-          pending.delete(msg.id);
-          if (msg.error) reject(new Error(msg.error));
-          else resolve(msg.result);
-        }
-      } catch {
-        console.log('[Python]', line);
-      }
-    }
-  });
-
-  proc.on('exit', () => {
-    for (const [, { reject }] of pending) {
-      reject(new Error('Python bridge process exited'));
-    }
-    pending.clear();
-  });
-
-  function callRpc(method, params = {}) {
-    return new Promise((resolve, reject) => {
-      const id = reqId++;
-      pending.set(id, { resolve, reject });
-      proc.stdin.write(JSON.stringify({ id, method, params }) + '\n');
-    });
-  }
-
-  try {
-    console.log('\nConnecting to MySubaru API...');
-    const initRes = await callRpc('init', {
+  const client = new SubaruClient(
+    createConsoleLogger(),
+    {
+      platform: 'SubaruLink',
+      name: 'SubaruLink',
       username,
       password,
       pin,
-      country,
+      country: country === 'CAN' ? 'CAN' : 'USA',
+      deviceId,
+      deviceName,
       vin: defaultVin,
-      device_id: deviceId,
-      device_name: deviceName,
-      state_file: defaultCfgPath,
-    });
+    },
+    storagePath,
+  );
+
+  try {
+    console.log('\nConnecting to MySubaru API...');
+    const initRes = await client.initialize();
 
     if (initRes.status === '2fa_required') {
       console.log('\nDevice is not yet registered with MySubaru. 2FA verification is required.');
-      console.log('Available contact methods:', JSON.stringify(initRes.contact_methods, null, 2));
+      console.log('Available contact methods:', JSON.stringify(initRes.contactMethods, null, 2));
       const methodKey = await ask(
-        'Enter a contact method key (e.g., userName or phone), alias (email or sms), or matching email/phone from above: ',
+        'Enter "email", "sms", or an exact contact method key (e.g., userName or phone) from above: ',
       );
-      const reqRes = await callRpc('request_2fa', { contact_method: methodKey });
-      if (!reqRes?.success) {
+      const reqRes = await client.request2fa(methodKey);
+      if (!reqRes.success) {
         throw new Error(
-          `${reqRes?.message || `Failed to request 2FA code for "${methodKey}".`} Available contact methods: ${JSON.stringify(reqRes?.contact_methods ?? initRes.contact_methods)}`,
+          `${reqRes.message || `Failed to request 2FA code for "${methodKey}".`} Available contact methods: ${JSON.stringify(reqRes.contactMethods)}`,
         );
       }
       const dest = reqRes.destination ? ` (${reqRes.destination})` : '';
-      console.log(`Verification code sent via "${reqRes.contact_method}"${dest}! Check your email or SMS.`);
+      console.log(`Verification code sent via "${reqRes.contactMethod}"${dest}! Check your email or SMS.`);
       const code = await ask('Enter the 6-digit verification code: ');
-      const verifyRes = await callRpc('submit_2fa', { code });
+      const verifyRes = await client.submit2fa(code);
       console.log('2FA Verification result:', verifyRes);
       if (!verifyRes.success) {
         throw new Error(verifyRes.message || '2FA verification failed.');
@@ -187,9 +197,9 @@ async function main() {
       throw new Error(initRes.message || `Unexpected connection status: ${initRes.status}`);
     }
 
-    const status = await callRpc('discover_vehicles');
+    const vehicles = await client.discoverVehicles();
     console.log('\nSuccessfully authenticated! Discovered Vehicles:');
-    for (const v of status.vehicles) {
+    for (const v of vehicles) {
       console.log(`- ${v.name} (${v.model_year} ${v.model_name}) [VIN: ${v.vin}]`);
       console.log(
         `  API Gen: ${v.api_gen} | Subscription: ${v.has_subscription} | Remote Lock/Wake: ${v.has_remote} | Remote Start: ${v.has_res} | EV: ${v.is_ev}`,
@@ -206,8 +216,7 @@ async function main() {
     console.error('\nError during setup:', err.message);
     process.exitCode = 1;
   } finally {
-    await callRpc('shutdown').catch(() => {});
-    proc.kill();
+    await client.stop().catch(() => {});
     rl.close();
   }
 }

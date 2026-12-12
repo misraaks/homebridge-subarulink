@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Exceptions for the TypeScript port of G-Two/subarulink (v0.7.21).
+ *
+ * Original Python library: https://github.com/G-Two/subarulink
+ */
+
+export class SubaruException extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = new.target.name;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+export class InvalidPIN extends SubaruException {}
+
+export class IncompleteCredentials extends SubaruException {}
+
+export class InvalidCredentials extends SubaruException {}
+
+export class PINLockoutProtect extends SubaruException {}
+
+export class VehicleNotSupported extends SubaruException {}
+
+export class RemoteServiceFailure extends SubaruException {}

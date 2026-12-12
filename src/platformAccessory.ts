@@ -303,9 +303,15 @@ export class SubaruVehicleAccessory {
     this.lockCommandInFlight = true;
 
     try {
+      const bridge = this.platform.bridge;
+      if (!bridge) {
+        throw new this.platform.api.hap.HapStatusError(
+          this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+        );
+      }
       if (targetSecured) {
         this.platform.log.debug(`[${this.vehicle.name}] Sending remote LOCK command...`);
-        const ok = await this.platform.bridge.executeCommand(this.vehicle.vin, 'lock');
+        const ok = await bridge.executeCommand(this.vehicle.vin, 'lock');
         if (ok) {
           this.lockCurrentState = Characteristic.LockCurrentState.SECURED;
           this.lockService?.updateCharacteristic(
@@ -323,7 +329,7 @@ export class SubaruVehicleAccessory {
         this.platform.log.debug(
           `[${this.vehicle.name}] Sending remote UNLOCK (${unlockMode}) command...`,
         );
-        const ok = await this.platform.bridge.executeCommand(this.vehicle.vin, 'unlock', {
+        const ok = await bridge.executeCommand(this.vehicle.vin, 'unlock', {
           door: unlockMode,
         });
         if (ok) {
@@ -359,11 +365,17 @@ export class SubaruVehicleAccessory {
     const turnOn = Boolean(value);
 
     try {
+      const bridge = this.platform.bridge;
+      if (!bridge) {
+        throw new this.platform.api.hap.HapStatusError(
+          this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+        );
+      }
       if (turnOn) {
         this.platform.log.debug(
           `[${this.vehicle.name}] Sending REMOTE START command with preset "${presetName}"...`,
         );
-        const ok = await this.platform.bridge.executeCommand(
+        const ok = await bridge.executeCommand(
           this.vehicle.vin,
           'remote_start',
           { preset: presetName },
@@ -407,7 +419,7 @@ export class SubaruVehicleAccessory {
           this.engineTimer = undefined;
         }
 
-        const ok = await this.platform.bridge.executeCommand(
+        const ok = await bridge.executeCommand(
           this.vehicle.vin,
           'remote_stop',
         );
@@ -458,9 +470,12 @@ export class SubaruVehicleAccessory {
     this.platform.log.info(`[${this.vehicle.name}] Unlocking Tailgate...`);
     let ok = false;
     try {
-      ok = await this.platform.bridge.executeCommand(this.vehicle.vin, 'unlock', {
-        door: 'TAILGATE_DOOR',
-      });
+      const bridge = this.platform.bridge;
+      if (bridge) {
+        ok = await bridge.executeCommand(this.vehicle.vin, 'unlock', {
+          door: 'TAILGATE_DOOR',
+        });
+      }
     } catch (err) {
       this.platform.log.error(`[${this.vehicle.name}] Tailgate unlock failed: ${formatLogError(err)}`);
     } finally {
@@ -482,7 +497,10 @@ export class SubaruVehicleAccessory {
     this.platform.log.info(`[${this.vehicle.name}] Sending ${cmd} command...`);
     let ok = false;
     try {
-      ok = await this.platform.bridge.executeCommand(this.vehicle.vin, cmd);
+      const bridge = this.platform.bridge;
+      if (bridge) {
+        ok = await bridge.executeCommand(this.vehicle.vin, cmd);
+      }
     } catch (err) {
       this.platform.log.error(`[${this.vehicle.name}] ${cmd} command failed: ${formatLogError(err)}`);
     }
@@ -511,7 +529,10 @@ export class SubaruVehicleAccessory {
     this.platform.log.info(`[${this.vehicle.name}] Sending ${cmd} command...`);
     let ok = false;
     try {
-      ok = await this.platform.bridge.executeCommand(this.vehicle.vin, cmd);
+      const bridge = this.platform.bridge;
+      if (bridge) {
+        ok = await bridge.executeCommand(this.vehicle.vin, cmd);
+      }
     } catch (err) {
       this.platform.log.error(`[${this.vehicle.name}] ${cmd} command failed: ${formatLogError(err)}`);
     }
@@ -547,10 +568,13 @@ export class SubaruVehicleAccessory {
     this.platform.log.info(`[${this.vehicle.name}] Starting PHEV/EV Charging...`);
     let ok = false;
     try {
-      ok = await this.platform.bridge.executeCommand(
-        this.vehicle.vin,
-        'charge_start',
-      );
+      const bridge = this.platform.bridge;
+      if (bridge) {
+        ok = await bridge.executeCommand(
+          this.vehicle.vin,
+          'charge_start',
+        );
+      }
     } catch (err) {
       this.platform.log.error(`[${this.vehicle.name}] EV charge_start failed: ${formatLogError(err)}`);
     } finally {
@@ -567,7 +591,11 @@ export class SubaruVehicleAccessory {
   }
 
   public async refreshTelemetry(options: { wake?: boolean; force?: boolean } = {}): Promise<void> {
-    if (!options.wake && !options.force && this.platform.bridge.hasActiveCommand()) {
+    const bridge = this.platform.bridge;
+    if (!bridge) {
+      return;
+    }
+    if (!options.wake && !options.force && bridge.hasActiveCommand()) {
       this.platform.log.debug(
         `[${this.vehicle.name}] Deferring background cache poll while a remote command is in flight.`,
       );
@@ -582,7 +610,7 @@ export class SubaruVehicleAccessory {
 
     this.isRefreshing = true;
     try {
-      const telemetry = await this.platform.bridge.getTelemetry(this.vehicle.vin, options);
+      const telemetry = await bridge.getTelemetry(this.vehicle.vin, options);
       const { Characteristic, Service } = this.platform;
 
       // 1. Update Door, Boot & Hood Contact Sensors (ignore UNKNOWN / NOT_EQUIPPED)
