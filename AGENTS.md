@@ -2,10 +2,11 @@
 
 ## Architecture Overview
 
-- `src/`: TypeScript Homebridge platform (`SubaruLinkPlatform`), accessory mapping (`SubaruVehicleAccessory`), process/RPC client (`SubaruPythonBridge`), and HAP/log helpers (`settings.ts`).
-- `python/subaru_bridge.py`: Persistent `asyncio` JSON-RPC daemon over stdio wrapping `G-Two/subarulink` (`>=0.7.21`).
-- `scripts/bootstrap-python.mjs`: Bootstraps an isolated Python `>=3.14` runtime and virtual environment inside `<storagePath>/subarulink/.runtime` (or `./.runtime` during local testing).
-- `scripts/smoke-test.mjs`: End-to-end verification suite testing upstream Python signatures, JSON-RPC framing, mocked `Controller` telemetry/2FA/crash-recovery flows, and Homebridge v2 cached accessory validation.
+- `src/subarulink/`: Zero-dependency TypeScript port of `G-Two/subarulink` (`v0.7.21`, Apache-2.0) — `connection.ts`, `controller.ts`, `cookieJar.ts`, `mutex.ts`, `const.ts`, `apiConst.ts`, `exceptions.ts`.
+- `src/`: Homebridge dynamic platform (`platform.ts`), accessory mapping (`platformAccessory.ts`), high-level MySubaru client & 2FA/storage manager (`subaruClient.ts`), and HAP/log helpers (`settings.ts`).
+- `scripts/smoke-test.mjs`: 100% offline end-to-end verification suite covering `CookieJar`, `Connection`/`Controller` protocol behavior, `SubaruClient` 2FA/telemetry/retry flows, Homebridge v2 cached accessory validation, and real-Homebridge startup/shutdown verification checks.
+- `scripts/interactive-auth.mjs`: Optional interactive CLI setup helper (uses `dist/subaruClient.js`).
+- `scripts/test-2fa-live.mjs`: Dev-only manual interactive 2FA harness against live MySubaru servers (excluded from npm package).
 - `config.schema.json`: Homebridge UI configuration schema.
 
 ## Git & Pull Request Workflow
@@ -14,8 +15,8 @@
 2. **Branch naming:** Create short-lived branches off `main` (`fix/<topic>`, `feat/<topic>`, `chore/<topic>`, or `docs/<topic>`).
 3. **Local verification before pushing:**
    - Run `pnpm run build` to compile TypeScript cleanly into `dist/`.
-   - Run `pnpm test` to execute the smoke and integration suite (run `pnpm run bootstrap` first if `.runtime/` is not yet initialized).
-   - Verify `package.json` and `config.schema.json` remain valid JSON and that `"files"` in `package.json` only ships runtime artifacts.
+   - Run `pnpm test` to execute the offline smoke, integration, and Homebridge verification suite.
+   - Verify `package.json` and `config.schema.json` remain valid JSON, `package.json` has zero runtime `dependencies` and no `peerDependencies`, and `"files"` only ships runtime artifacts.
 4. **Pull requests & merging:**
    - Open pull requests against `main` using `gh pr create -R misraaks/homebridge-subarulink`.
    - Squash merging and branch auto-deletion are enabled (`gh pr merge --auto --squash`).
@@ -26,5 +27,5 @@
 ## Security & Privacy Guardrails
 
 - **Zero secrets or PII:** Never include real MySubaru usernames, passwords, 4-digit PINs, session cookies (`JSESSIONID`), `deviceId`s, `subarulink.cfg` files, or real vehicle VINs in source code, tests, commit messages, or PR descriptions. Use synthetic test values (e.g. `JF2BTANC0R0000001`).
-- **Homebridge storage isolation:** Runtime virtualenvs and state files must default strictly to `<Homebridge storagePath>/subarulink/`—never write runtime state into the global `node_modules` plugin directory.
-- **Log hygiene:** Ensure error formatters in both `src/settings.ts` and `python/subaru_bridge.py` strip multi-line HTML responses (using loop + angle-bracket sanitization) and redact `RequestInfo` headers/cookies.
+- **Homebridge storage isolation:** All persistent state (`subarulink.cfg`, `2fa-session.json`) must be written atomically (`0600`) strictly inside `<Homebridge storagePath>/subarulink/`—never write outside Homebridge's storage directory.
+- **Log hygiene:** Ensure `formatLogError` in `src/settings.ts` strips multi-line HTML responses (using loop + angle-bracket sanitization) and redacts any headers/cookies; never include raw `Cookie` headers or raw API PII in exceptions or logs.

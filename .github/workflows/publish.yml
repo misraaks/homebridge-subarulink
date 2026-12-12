@@ -112,9 +112,6 @@ jobs:
       - name: Build TypeScript
         run: pnpm run build
 
-      - name: Bootstrap Python >=3.14 & subarulink
-        run: pnpm run bootstrap
-
       - name: Run smoke & integration test suite
         run: pnpm test
 
@@ -129,11 +126,11 @@ jobs:
             const packInfo = JSON.parse(execSync("pnpm pack --dry-run --json", { encoding: "utf8" }));
             const packEntry = Array.isArray(packInfo) ? packInfo[0] : packInfo;
             const files = new Set(packEntry.files.map((f) => f.path));
-            for (const req of ["dist/index.js", "python/subaru_bridge.py", "scripts/bootstrap-python.mjs", "config.schema.json"]) {
+            for (const req of ["dist/index.js", "dist/subaruClient.js", "dist/subarulink/index.js", "config.schema.json", "NOTICE"]) {
               if (!files.has(req)) throw new Error(`Missing required file in npm tarball: ${req}`);
             }
             for (const f of files) {
-              if (f.endsWith(".map") || f.endsWith(".pyc") || f.startsWith(".runtime/")) {
+              if (f.endsWith(".map") || f.endsWith(".py") || f.endsWith(".pyc") || f.startsWith(".runtime/")) {
                 throw new Error(`Unexpected artifact in npm tarball: ${f}`);
               }
             }

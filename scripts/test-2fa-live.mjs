@@ -2,13 +2,13 @@
 /**
  * Interactive manual verification harness for live MySubaru 2FA registration.
  *
- * Exercises the exact restart-based SubaruPythonBridge -> python/subaru_bridge.py
- * flow in an isolated temporary storage directory so your existing Homebridge
- * config and `subarulink.cfg` are never read or modified.
+ * Exercises the exact restart-based SubaruClient flow in an isolated temporary
+ * storage directory so your existing Homebridge config and `subarulink.cfg` are
+ * never read or modified.
  *
  * Usage:
- *   pnpm run build && pnpm run bootstrap   # once, if not already built
- *   node scripts/test-2fa-live.mjs [--keep-temp] [--venv-python /path/to/python]
+ *   pnpm run build
+ *   node scripts/test-2fa-live.mjs [--keep-temp]
  *
  * Dev-only script (excluded from npm package via package.json "files").
  */
@@ -24,21 +24,14 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
-const DIST_BRIDGE_PATH = path.join(PLUGIN_ROOT, 'dist', 'pythonBridge.js');
-const DEFAULT_VENV_PYTHON = path.join(PLUGIN_ROOT, '.runtime', 'venv', 'bin', 'python');
+const DIST_CLIENT_PATH = path.join(PLUGIN_ROOT, 'dist', 'subaruClient.js');
 
 const require = createRequire(import.meta.url);
 
 function parseArgs(argv) {
-  const opts = {
+  return {
     keepTemp: argv.includes('--keep-temp'),
-    venvPython: DEFAULT_VENV_PYTHON,
   };
-  const venvIdx = argv.indexOf('--venv-python');
-  if (venvIdx >= 0 && argv[venvIdx + 1]) {
-    opts.venvPython = path.resolve(argv[venvIdx + 1]);
-  }
-  return opts;
 }
 
 function createPromptHelper() {
@@ -56,7 +49,6 @@ function createPromptHelper() {
         rl.question(question, (ans) => resolve(ans.trim()));
         return;
       }
-      // Pause readline so raw keystrokes can be masked cleanly without echoing characters
       rl.pause();
       process.stdout.write(question);
       const stdin = process.stdin;
@@ -156,20 +148,13 @@ function assertNoSecretsInLogs(logs, secrets) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
 
-  if (!fs.existsSync(DIST_BRIDGE_PATH)) {
-    console.error('Missing compiled dist/pythonBridge.js. Run `pnpm run build` first.');
-    process.exitCode = 1;
-    return;
-  }
-  if (!fs.existsSync(opts.venvPython)) {
-    console.error(
-      `Missing isolated Python venv at ${opts.venvPython}. Run \`pnpm run bootstrap\` first (or pass --venv-python).`,
-    );
+  if (!fs.existsSync(DIST_CLIENT_PATH)) {
+    console.error('Missing compiled dist/subaruClient.js. Run `pnpm run build` first.');
     process.exitCode = 1;
     return;
   }
 
-  const { SubaruPythonBridge } = require(DIST_BRIDGE_PATH);
+  const { SubaruClient } = require(DIST_CLIENT_PATH);
   const tmpStorage = fs.mkdtempSync(path.join(os.tmpdir(), 'hb-subarulink-live-2fa-'));
   const subaruDir = path.join(tmpStorage, 'subarulink');
   const sessionFilePath = path.join(subaruDir, '2fa-session.json');
@@ -231,23 +216,22 @@ async function main() {
       deviceName,
     };
 
-    const runBridgeRestart = async (extraConfig, { discover = false } = {}) => {
+    const runClientRestart = async (extraConfig, { discover = false } = {}) => {
       const logger = createCapturingLogger();
-      const bridge = new SubaruPythonBridge(
+      const client = new SubaruClient(
         logger,
         { ...baseConfig, ...extraConfig },
         tmpStorage,
-        { venvPythonPath: opts.venvPython },
       );
       let ok = false;
       let vehicles = [];
       try {
-        ok = await bridge.start();
+        ok = await client.start();
         if (ok && discover) {
-          vehicles = await bridge.discoverVehicles();
+          vehicles = await client.discoverVehicles();
         }
       } finally {
-        await bridge.stop();
+        await client.stop();
       }
       assertNoSecretsInLogs(logger.logs, [password, ...observedCookieValues]);
       return { ok, vehicles, logs: logger.logs };
@@ -257,7 +241,7 @@ async function main() {
     // Step 1: Initial login (2fa_required) + invalid contact method test
     // ------------------------------------------------------------------
     console.log('\n--- Step 1/5: Initial login (expect 2fa_required) ---');
-    const step1 = await runBridgeRestart({ twoFactorContactMethod: '', twoFactorCode: '' });
+    const step1 = await runClientRestart({ twoFactorContactMethod: '', twoFactorCode: '' });
     assert.equal(step1.ok, false, 'Expected new deviceId to require 2FA');
     assert.ok(
       step1.logs.some((l) => l.level === 'warn' && l.msg.includes('MySubaru 2FA is required')),
@@ -267,7 +251,7 @@ async function main() {
     console.log('✓ Step 1a passed: 2fa_required logged with formatted contact methods.');
 
     console.log('\n--- Step 1b/5: Invalid contact method (expect error, never "code sent") ---');
-    const step1b = await runBridgeRestart({
+    const step1b = await runClientRestart({
       twoFactorContactMethod: 'not-a-valid-contact-method',
       twoFactorCode: '',
     });
@@ -291,9 +275,7 @@ async function main() {
     // Step 2: Request real 2FA code (Restart #1)
     // ------------------------------------------------------------------
     console.log('\n--- Step 2/5: Request real 2FA code (simulated Restart #1) ---');
-    console.log(
-      'Tip: Test the issue #11 fix by entering your actual email address, phone number, "email", "sms", or "userName"/"phone".',
-    );
+    console.log('Tip: Enter "email", "sms", or an exact key ("userName" / "phone").');
 
     let chosenMethod = '';
     while (true) {
@@ -303,7 +285,7 @@ async function main() {
         continue;
       }
 
-      const step2 = await runBridgeRestart({
+      const step2 = await runClientRestart({
         twoFactorContactMethod: chosenMethod,
         twoFactorCode: '',
       });
@@ -319,7 +301,7 @@ async function main() {
         l.msg.includes('Temporary 2FA session cookies could not be persisted'),
       );
       if (persistWarn) {
-        console.warn('! Note: session_persisted was false; verification will use fallback login.');
+        console.warn('! Note: sessionPersisted was false; verification will use fallback login.');
       } else {
         assert.ok(fs.existsSync(sessionFilePath), 'Expected 2fa-session.json to exist on disk');
         const mode = fs.statSync(sessionFilePath).mode & 0o777;
@@ -351,7 +333,7 @@ async function main() {
     // ------------------------------------------------------------------
     console.log('\n--- Step 3/5: Optional typo / retry preservation checks ---');
     if (await prompt.askYesNo('Test non-6-digit typo ("12345")? (0 MySubaru attempts used)', true)) {
-      const step3a = await runBridgeRestart({
+      const step3a = await runClientRestart({
         twoFactorContactMethod: chosenMethod,
         twoFactorCode: '12345',
       });
@@ -370,7 +352,7 @@ async function main() {
         false,
       )
     ) {
-      const step3b = await runBridgeRestart({
+      const step3b = await runClientRestart({
         twoFactorContactMethod: chosenMethod,
         twoFactorCode: '000000',
       });
@@ -385,16 +367,17 @@ async function main() {
     }
 
     // ------------------------------------------------------------------
-    // Step 4: Submit real 6-digit code in a brand-new process (Restart #2)
+    // Step 4: Submit real 6-digit code in a brand-new client (Restart #2)
     // ------------------------------------------------------------------
     console.log('\n--- Step 4/5: Submit real 6-digit code (simulated Restart #2) ---');
     let verified = false;
     let usedFallback = false;
     let discoveredVehicles = [];
+    let acceptedCode = '';
 
     while (!verified) {
       const code = await prompt.ask('Enter the 6-digit MySubaru verification code: ');
-      const step4 = await runBridgeRestart(
+      const step4 = await runClientRestart(
         {
           twoFactorContactMethod: chosenMethod,
           twoFactorCode: code,
@@ -404,6 +387,7 @@ async function main() {
 
       if (step4.ok) {
         verified = true;
+        acceptedCode = code;
         usedFallback = step4.logs.some((l) =>
           l.msg.includes('Pre-connect 2FA verify fell back to fresh login'),
         );
@@ -412,10 +396,6 @@ async function main() {
           fs.existsSync(sessionFilePath),
           false,
           'Expected 2fa-session.json to be deleted after successful registration',
-        );
-        assert.ok(
-          step4.logs.some((l) => l.level === 'info' && l.msg.includes('clear the temporary 2FA fields')),
-          'Expected info reminder to clear temporary 2FA fields',
         );
       } else {
         const retry = await prompt.askYesNo('Code was not accepted. Try entering the code again?', true);
@@ -427,7 +407,7 @@ async function main() {
 
     console.log(
       usedFallback
-        ? '✓ Step 4 passed via FALLBACK path (connect() -> submit_auth_code()).'
+        ? '✓ Step 4 passed via FALLBACK path (connect() -> submitAuthCode()).'
         : '✓ Step 4 passed via PRE-CONNECT persisted JSESSIONID path (no fallback needed)!',
     );
     console.log(`✓ Discovered ${discoveredVehicles.length} vehicle(s):`);
@@ -438,11 +418,20 @@ async function main() {
     console.log('✓ Confirmed 2fa-session.json was deleted and no secrets/cookies appeared in logs.');
 
     // ------------------------------------------------------------------
-    // Step 5: Post-registration restart with cleared 2FA fields (Restart #3)
+    // Step 5: Post-registration restarts (leftover 2FA fields + cleared fields)
     // ------------------------------------------------------------------
-    console.log('\n--- Step 5/5: Post-registration restart (expect immediate connect, no 2FA) ---');
-    const step5 = await runBridgeRestart({ twoFactorContactMethod: '', twoFactorCode: '' });
-    assert.equal(step5.ok, true, 'Expected registered deviceId to connect immediately without 2FA');
+    console.log('\n--- Step 5a/5: Restart with leftover 2FA fields (expect immediate connect, zero warnings) ---');
+    const step5a = await runClientRestart({
+      twoFactorContactMethod: chosenMethod,
+      twoFactorCode: acceptedCode,
+    });
+    assert.equal(step5a.ok, true, 'Expected registered deviceId to connect cleanly even with leftover 2FA fields');
+    assert.equal(step5a.logs.filter((l) => l.level === 'warn').length, 0);
+    assert.equal(fs.existsSync(sessionFilePath), false);
+
+    console.log('\n--- Step 5b/5: Restart with cleared 2FA fields (expect immediate connect) ---');
+    const step5b = await runClientRestart({ twoFactorContactMethod: '', twoFactorCode: '' });
+    assert.equal(step5b.ok, true, 'Expected registered deviceId to connect immediately without 2FA');
     assert.equal(fs.existsSync(sessionFilePath), false);
 
     let registeredDeviceId = '(unknown)';

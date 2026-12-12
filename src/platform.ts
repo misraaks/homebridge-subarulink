@@ -14,16 +14,17 @@ import {
   SubaruLinkConfig,
   sanitizeHapName,
 } from './settings';
-import { SubaruPythonBridge } from './pythonBridge';
+import { SubaruClient } from './subaruClient';
 import { SubaruVehicleAccessory } from './platformAccessory';
 
 export class SubaruLinkPlatform implements DynamicPlatformPlugin {
   public readonly Service: typeof Service;
   public readonly Characteristic: typeof Characteristic;
   public readonly accessories: PlatformAccessory[] = [];
-  public bridge!: SubaruPythonBridge;
+  public bridge?: SubaruClient;
   private pollTimer?: NodeJS.Timeout;
   private wakeTimer?: NodeJS.Timeout;
+  private isShuttingDown = false;
   private activeAccessories = new Map<string, SubaruVehicleAccessory>();
 
   constructor(
@@ -41,7 +42,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
       return;
     }
 
-    this.bridge = new SubaruPythonBridge(
+    this.bridge = new SubaruClient(
       this.log,
       this.config,
       this.api.user.storagePath(),
@@ -56,6 +57,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     });
 
     this.api.on('shutdown', () => {
+      this.isShuttingDown = true;
       if (this.pollTimer) {
         clearInterval(this.pollTimer);
         this.pollTimer = undefined;
@@ -77,12 +79,19 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
   }
 
   private async initializePlatform(): Promise<void> {
+    if (this.isShuttingDown || !this.bridge) {
+      return;
+    }
+
     const ready = await this.bridge.start();
-    if (!ready) {
+    if (!ready || this.isShuttingDown) {
       return;
     }
 
     const vehicles = await this.bridge.discoverVehicles();
+    if (this.isShuttingDown) {
+      return;
+    }
     if (!vehicles.length) {
       this.log.warn('No vehicles were found on your MySubaru account.');
       return;
@@ -129,9 +138,13 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
 
       // Perform initial non-waking server cache fetch
       const handler = this.activeAccessories.get(vehicle.vin);
-      if (handler) {
+      if (handler && !this.isShuttingDown) {
         await handler.refreshTelemetry({ wake: false, force: true });
       }
+    }
+
+    if (this.isShuttingDown) {
+      return;
     }
 
     // Remove stale accessories no longer in targetVehicles
@@ -144,7 +157,9 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
       }
     }
 
-    this.setupPollingTimers(targetVehicles);
+    if (!this.isShuttingDown) {
+      this.setupPollingTimers(targetVehicles);
+    }
   }
 
   private setupPollingTimers(vehicles: DiscoveredVehicle[]): void {

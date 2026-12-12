@@ -59,6 +59,12 @@ export function formatLogError(err: unknown): string {
       endpoint = urlMatch[1];
     }
     msg = msg.slice(0, reqIdx);
+  } else {
+    const trailingEndpoint = msg.match(/\s\[(\/[^\s\]]+)\]\s*$/);
+    if (trailingEndpoint?.[1] && trailingEndpoint.index !== undefined) {
+      endpoint = trailingEndpoint[1];
+      msg = msg.slice(0, trailingEndpoint.index);
+    }
   }
 
   if (/<!DOCTYPE|<html/i.test(msg)) {
@@ -87,6 +93,19 @@ export function formatLogError(err: unknown): string {
   }
   return msg || 'Unknown error';
 }
+
+export type SubaruRemoteCommand =
+  | 'lock'
+  | 'unlock'
+  | 'remote_start'
+  | 'remote_stop'
+  | 'horn'
+  | 'horn_stop'
+  | 'lights'
+  | 'lights_stop'
+  | 'charge_start'
+  | 'update'
+  | 'fetch';
 
 export interface SubaruLinkConfig extends PlatformConfig {
   name: string;
