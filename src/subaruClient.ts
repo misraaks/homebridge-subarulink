@@ -6,6 +6,7 @@ import { Logger } from 'homebridge';
 import {
   DiscoveredVehicle,
   formatLogError,
+  maskIdentifier,
   SubaruLinkConfig,
   SubaruRemoteCommand,
   VehicleTelemetry,
@@ -807,7 +808,7 @@ export class SubaruClient {
 
       if (result.status === '2fa_required') {
         this.log.warn(
-          `MySubaru 2FA is required for Device ID ${result.deviceId}. Available contact methods: ${this.formatContactMethods(result.contactMethods)}. Select "Email" or "SMS / Phone" under "2FA Contact Method" in plugin settings and restart Homebridge.`,
+          `MySubaru 2FA is required for Device ID ${maskIdentifier(result.deviceId)}. Available contact methods: ${this.formatContactMethods(result.contactMethods)}. Select "Email" or "SMS / Phone" under "2FA Contact Method" in plugin settings and restart Homebridge.`,
         );
         return false;
       }
@@ -859,7 +860,7 @@ export class SubaruClient {
       }
 
       this.log.info(
-        `Connected to MySubaru API (subarulink-ts v${result.version ?? SUBARULINK_PORT_VERSION}, Device ID: ${result.deviceId})`,
+        `Connected to MySubaru API (v${result.version ?? SUBARULINK_PORT_VERSION}, Device ID: ${maskIdentifier(result.deviceId)})`,
       );
       return true;
     } catch (err) {

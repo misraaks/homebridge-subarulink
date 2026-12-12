@@ -289,7 +289,7 @@ export class Connection {
     const jsResp = await this.open(API_VALIDATE_SESSION, { method: 'GET' });
     if (jsResp.success) {
       if (vin !== this.currentVin) {
-        this.logger?.debug(`Switching Subaru API vehicle context to: ${vin}`);
+        this.logger?.debug('Switching Subaru API vehicle context');
         if (await this.selectVehicle(vin)) {
           result = true;
         }

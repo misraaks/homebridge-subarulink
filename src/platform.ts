@@ -14,14 +14,26 @@ import {
   SubaruLinkConfig,
   sanitizeHapName,
 } from './settings';
+import { CommandQueue } from './commandQueue';
 import { SubaruClient } from './subaruClient';
 import { SubaruVehicleAccessory } from './platformAccessory';
+
+/** Default pause between one remote command finishing and the next being sent. */
+export const DEFAULT_COMMAND_GAP_SECONDS = 2;
+
+/**
+ * How long an idle queue waits before sending, so commands fired together by one
+ * HomeKit automation can be put in priority order (they arrive ms apart, in any order).
+ */
+export const DEFAULT_COMMAND_BATCH_WINDOW_MS = 500;
 
 export class SubaruLinkPlatform implements DynamicPlatformPlugin {
   public readonly Service: typeof Service;
   public readonly Characteristic: typeof Characteristic;
   public readonly accessories: PlatformAccessory[] = [];
   public bridge?: SubaruClient;
+  /** Serializes remote commands across all vehicles on the account. */
+  public readonly commandQueue: CommandQueue;
   private pollTimer?: NodeJS.Timeout;
   private wakeTimer?: NodeJS.Timeout;
   private isShuttingDown = false;
@@ -34,6 +46,27 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
   ) {
     this.Service = this.api.hap.Service;
     this.Characteristic = this.api.hap.Characteristic;
+
+    const gapSeconds = Number(this.config?.commandGapSeconds ?? DEFAULT_COMMAND_GAP_SECONDS);
+    const batchWindowMs = Number(
+      this.config?.commandBatchWindowMs ?? DEFAULT_COMMAND_BATCH_WINDOW_MS,
+    );
+    this.commandQueue = new CommandQueue({
+      minGapMs:
+        Number.isFinite(gapSeconds) && gapSeconds >= 0
+          ? gapSeconds * 1000
+          : DEFAULT_COMMAND_GAP_SECONDS * 1000,
+      batchWindowMs:
+        Number.isFinite(batchWindowMs) && batchWindowMs >= 0
+          ? batchWindowMs
+          : DEFAULT_COMMAND_BATCH_WINDOW_MS,
+      onQueued: (label, ahead) =>
+        this.log.info(
+          `${label} queued behind ${ahead} other command(s); it will be sent when they finish.`,
+        ),
+      onPrioritized: (label, overtaken) =>
+        this.log.info(`${label} goes first, ahead of ${overtaken.join(', ')}.`),
+    });
 
     if (!this.config || !this.config.username || !this.config.password || !this.config.pin) {
       this.log.warn(
@@ -58,6 +91,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
 
     this.api.on('shutdown', () => {
       this.isShuttingDown = true;
+      this.commandQueue.dispose();
       if (this.pollTimer) {
         clearInterval(this.pollTimer);
         this.pollTimer = undefined;
@@ -104,7 +138,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
 
     if (!targetVehicles.length) {
       this.log.warn(
-        `No matching active vehicles found (configured VIN: ${configuredVin || 'All'}). Falling back to all discovered vehicles.`,
+        `No matching active vehicles found (${configuredVin ? 'for the configured VIN' : 'with an active subscription'}). Falling back to all discovered vehicles.`,
       );
       targetVehicles.push(...vehicles);
     }
@@ -117,16 +151,14 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
 
       const existingAccessory = this.accessories.find((acc) => acc.UUID === uuid);
       if (existingAccessory) {
-        this.log.info(
-          `Restoring existing vehicle accessory: ${vehicle.name} (${vehicle.vin})`,
-        );
+        this.log.info(`Restoring existing vehicle accessory: ${vehicle.name}`);
         existingAccessory.context.vehicle = vehicle;
         const handler = new SubaruVehicleAccessory(this, existingAccessory, vehicle);
         this.activeAccessories.set(vehicle.vin, handler);
         this.api.updatePlatformAccessories([existingAccessory]);
       } else {
         this.log.info(
-          `Adding new vehicle accessory: ${vehicle.name} (${vehicle.model_year} ${vehicle.model_name} - ${vehicle.vin})`,
+          `Adding new vehicle accessory: ${vehicle.name} (${vehicle.model_year} ${vehicle.model_name})`,
         );
         const safeName = sanitizeHapName(vehicle.name, 'Subaru');
         const accessory = new this.api.platformAccessory(safeName, uuid);
@@ -189,9 +221,18 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
       this.wakeTimer = setInterval(() => {
         void (async () => {
           for (const v of vehicles) {
+            if (this.isShuttingDown) {
+              return;
+            }
             const handler = this.activeAccessories.get(v.vin);
             if (handler) {
-              await handler.refreshTelemetry({ wake: true, force: true });
+              try {
+                await this.commandQueue.run(`[${v.name}] scheduled wake/poll`, () =>
+                  handler.refreshTelemetry({ wake: true, force: true }),
+                );
+              } catch {
+                // Queue aborted on shutdown
+              }
             }
           }
         })();

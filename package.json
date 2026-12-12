@@ -1,7 +1,7 @@
 {
   "name": "homebridge-subarulink",
   "displayName": "Homebridge SubaruLink",
-  "version": "2.0.0-beta.1",
+  "version": "2.0.0-beta.2",
   "description": "Zero-dependency native TypeScript Homebridge plugin for MySubaru Connected Services (STARLINK)",
   "author": {
     "name": "misraaks",
@@ -36,7 +36,7 @@
   "scripts": {
     "clean": "node -e \"fs.rmSync('./dist', { recursive: true, force: true })\"",
     "build": "pnpm run clean && tsc",
-    "prepublishOnly": "pnpm run build",
+    "prepack": "pnpm run build",
     "watch": "tsc --watch",
     "auth": "node scripts/interactive-auth.mjs",
     "test": "node scripts/smoke-test.mjs",

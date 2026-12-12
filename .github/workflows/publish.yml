@@ -123,10 +123,10 @@ jobs:
             if (!fs.existsSync("dist/index.js") || !fs.existsSync("dist/index.d.ts")) {
               throw new Error("Missing compiled dist/index.js or dist/index.d.ts");
             }
-            const packInfo = JSON.parse(execSync("pnpm pack --dry-run --json", { encoding: "utf8" }));
+            const packInfo = JSON.parse(execSync("pnpm pack --dry-run --json --ignore-scripts", { encoding: "utf8" }));
             const packEntry = Array.isArray(packInfo) ? packInfo[0] : packInfo;
             const files = new Set(packEntry.files.map((f) => f.path));
-            for (const req of ["dist/index.js", "dist/subaruClient.js", "dist/subarulink/index.js", "config.schema.json", "NOTICE"]) {
+            for (const req of ["dist/index.js", "dist/commandQueue.js", "dist/intentRunner.js", "dist/subaruClient.js", "dist/subarulink/index.js", "config.schema.json", "NOTICE"]) {
               if (!files.has(req)) throw new Error(`Missing required file in npm tarball: ${req}`);
             }
             for (const f of files) {
