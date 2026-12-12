@@ -89,7 +89,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     );
 
     this.api.on('didFinishLaunching', () => {
-      this.initializePlatform().catch((err) => {
+      this.initializePlatform().catch((err: unknown) => {
         this.log.error(
           `Unexpected error initializing SubaruLink platform: ${formatLogError(err)}`,
         );
@@ -134,7 +134,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     );
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined;
-      this.initializePlatform().catch((err) => {
+      this.initializePlatform().catch((err: unknown) => {
         this.log.error(
           `Unexpected error retrying SubaruLink initialization: ${formatLogError(err)}`,
         );
@@ -233,7 +233,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     }
 
     // Remove stale accessories no longer in targetVehicles
-    for (const cachedAccessory of [...this.accessories]) {
+    for (const cachedAccessory of this.accessories.slice()) {
       if (!discoveredUuids.has(cachedAccessory.UUID)) {
         this.log.info('Removing stale cached accessory:', cachedAccessory.displayName);
         this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [
@@ -254,17 +254,9 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     );
 
     this.pollTimer = setInterval(() => {
-      void (async () => {
-        for (const v of vehicles) {
-          if (this.isShuttingDown) {
-            return;
-          }
-          const handler = this.activeAccessories.get(v.vin);
-          if (handler) {
-            await handler.refreshTelemetry({ wake: false, force: false });
-          }
-        }
-      })();
+      this.runPeriodicPoll(vehicles).catch((err: unknown) => {
+        this.log.debug(`Periodic telemetry poll error: ${formatLogError(err)}`);
+      });
     }, fetchMinutes * 60 * 1000);
     this.pollTimer.unref?.();
 
@@ -276,20 +268,36 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
         `Scheduled active vehicle DCM wake poll (Controller.update) every ${safeUpdateMinutes} minutes. Monitor your 12V battery if the car sits undriven for several days.`,
       );
       this.wakeTimer = setInterval(() => {
-        void (async () => {
-          for (const v of remoteVehicles) {
-            if (this.isShuttingDown) {
-              return;
-            }
-            const handler = this.activeAccessories.get(v.vin);
-            if (handler) {
-              handler.requestWake();
-              await handler.whenWakeIdle();
-            }
-          }
-        })();
+        this.runPeriodicWake(remoteVehicles).catch((err: unknown) => {
+          this.log.debug(`Periodic wake poll error: ${formatLogError(err)}`);
+        });
       }, safeUpdateMinutes * 60 * 1000);
       this.wakeTimer.unref?.();
+    }
+  }
+
+  private async runPeriodicPoll(vehicles: DiscoveredVehicle[]): Promise<void> {
+    for (const v of vehicles) {
+      if (this.isShuttingDown) {
+        return;
+      }
+      const handler = this.activeAccessories.get(v.vin);
+      if (handler) {
+        await handler.refreshTelemetry({ wake: false, force: false });
+      }
+    }
+  }
+
+  private async runPeriodicWake(remoteVehicles: DiscoveredVehicle[]): Promise<void> {
+    for (const v of remoteVehicles) {
+      if (this.isShuttingDown) {
+        return;
+      }
+      const handler = this.activeAccessories.get(v.vin);
+      if (handler) {
+        handler.requestWake();
+        await handler.whenWakeIdle();
+      }
     }
   }
 }

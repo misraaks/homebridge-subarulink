@@ -25,9 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const PLUGIN_ROOT = path.resolve(__dirname, '..');
+const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const require = createRequire(import.meta.url);
 const {
@@ -39,7 +37,6 @@ const {
   PINLockoutProtect,
   RemoteServiceFailure,
   SubaruException,
-  TwoFactorAcceptedPendingPropagation,
   apiConst,
   parseSubaruTimestamp,
   sc,
@@ -573,7 +570,8 @@ async function testConnectionAndController() {
   await assert.rejects(() => soaCtrl.lock('VIN1'), SubaruException);
   assert.equal(soaCount, 3, 'Persistent SOA_403 must stop after 3 attempts');
 
-  // 2e. Verify RemoteServiceFailure surfaces data.errorCode + data.errorDescription
+  // 2e. Verify RemoteServiceFailure surfaces data.errorCode + data.errorDescription (and ignores falsy 0/false)
+  let failCall = 0;
   const failCtrl = new Controller('u@e.com', 'p', 12345, '1234', 'dev', {
     fetchImpl: async (urlStr) => {
       const u = new URL(urlStr);
@@ -598,15 +596,27 @@ async function testConnectionAndController() {
         return makeResponse({ success: true });
       }
       if (u.pathname.endsWith('/lock/execute.json')) {
-        return makeResponse({ success: true, data: { serviceRequestId: 'REQ-FAIL' } });
+        failCall++;
+        return makeResponse({ success: true, data: { serviceRequestId: `REQ-FAIL-${failCall}` } });
+      }
+      if (failCall === 1) {
+        return makeResponse({
+          success: true,
+          data: {
+            remoteServiceState: 'finished',
+            success: false,
+            errorCode: 'LOW_FUEL',
+            errorDescription: 'Fuel too low',
+          },
+        });
       }
       return makeResponse({
         success: true,
         data: {
           remoteServiceState: 'finished',
           success: false,
-          errorCode: 'LOW_FUEL',
-          errorDescription: 'Fuel too low',
+          errorCode: 0,
+          errorDescription: false,
         },
       });
     },
@@ -616,6 +626,14 @@ async function testConnectionAndController() {
   await assert.rejects(
     () => failCtrl.lock('VIN1'),
     (err) => err instanceof RemoteServiceFailure && err.message.includes('LOW_FUEL: Fuel too low'),
+  );
+  await assert.rejects(
+    () => failCtrl.lock('VIN1'),
+    (err) =>
+      err instanceof RemoteServiceFailure &&
+      err.message.endsWith(': unknown') &&
+      !err.message.includes('0') &&
+      !err.message.includes('false'),
   );
 
   // 2f. Verify AbortSignal immediately cancels in-flight fetch without wrapping as SubaruException
@@ -1712,7 +1730,8 @@ async function testSubaruClientIntegration() {
       // Non-forced telemetry poll before fetchInterval returns null (does not replay stale state)
       assert.equal(await client.getTelemetry('JF2BTANC0R0000001', { force: false }), null);
 
-      // -64 externalTemp must not shadow valid fallback temp; numeric 16383 filtered
+      // -64 externalTemp must not shadow valid fallback temp; numeric 16383 and non-scalar arrays ([], [16383]) filtered
+      let sentinelPass = 0;
       const sentinelClient = new SubaruClient(
         logger,
         {
@@ -1745,10 +1764,32 @@ async function testSubaruClientIntegration() {
             }
             if (u.pathname.endsWith('/validateSession.json')) return makeResponse({ success: true });
             if (u.pathname.endsWith('/vehicleStatus.json')) {
-              return makeResponse({ success: true, data: { odometerValue: 100, distanceToEmptyFuelMiles10s: 16383, externalTemp: 21 } });
+              return makeResponse({
+                success: true,
+                data: {
+                  odometerValue: 100,
+                  distanceToEmptyFuelMiles10s: 16383,
+                  externalTemp: 21,
+                  externalTempFahrenheit: 77,
+                },
+              });
             }
             if (u.pathname.endsWith('/condition/execute.json')) {
-              return makeResponse({ success: true, data: { result: { externalTemp: -64, remainingFuelPercent: 16383 } } });
+              sentinelPass++;
+              if (sentinelPass === 1) {
+                return makeResponse({ success: true, data: { result: { externalTemp: -64, remainingFuelPercent: 16383 } } });
+              }
+              return makeResponse({
+                success: true,
+                data: {
+                  result: {
+                    externalTemp: [],
+                    externalTempFahrenheit: [],
+                    batteryVoltage: [16383],
+                    remainingFuelPercent: [16383],
+                  },
+                },
+              });
             }
             return makeResponse({ success: true });
           },
@@ -1760,7 +1801,64 @@ async function testSubaruClientIntegration() {
       assert.equal(sentTel.external_temp, 21, '-64 in condition must fall back to vehicleStatus externalTemp');
       assert.equal(sentTel.dist_to_empty, null, 'Numeric 16383 sentinel must map to null');
       assert.equal(sentTel.remaining_fuel_percent, null, 'Numeric 16383 fuel sentinel must map to null');
+      const arrayTel = await sentinelClient.getTelemetry('JF2BTANC0R0000001', { force: true });
+      assert.equal(arrayTel.external_temp, 21, 'Non-scalar [] in condition must fall back to vehicleStatus externalTemp');
+      assert.equal(arrayTel.battery_voltage, null, 'Non-scalar [16383] must be skipped rather than coerced');
+      assert.equal(arrayTel.remaining_fuel_percent, null, 'Non-scalar [16383] fuel must map to null');
       await sentinelClient.stop();
+
+      // Legacy v1.x .runtime Python directory logs a one-time cleanup hint without deleting it
+      const legacyTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hb-subaru-legacy-runtime-'));
+      try {
+        const legacyRuntimePath = path.join(legacyTmpDir, 'subarulink', '.runtime');
+        fs.mkdirSync(legacyRuntimePath, { recursive: true });
+        const legacyLogs = createSilentLogger();
+        const legacyClient = new SubaruClient(
+          legacyLogs,
+          {
+            platform: 'SubaruLink',
+            name: 'SubaruLink',
+            username: 'driver@example.com',
+            password: 'secret',
+            pin: '1234',
+          },
+          legacyTmpDir,
+          {
+            fetchImpl: async (urlStr) => {
+              const u = new URL(urlStr);
+              if (u.pathname.endsWith('/login.json')) {
+                return makeResponse({ success: true, data: { deviceRegistered: true, vehicles: [{ vin: 'JF2BTANC0R0000001' }] } });
+              }
+              if (u.pathname.endsWith('/selectVehicle.json')) {
+                return makeResponse({
+                  success: true,
+                  data: {
+                    vin: 'JF2BTANC0R0000001',
+                    nickname: 'Outback',
+                    modelYear: '2025',
+                    modelName: 'Outback',
+                    features: ['g2'],
+                    subscriptionFeatures: ['REMOTE'],
+                    subscriptionStatus: 'ACTIVE',
+                  },
+                });
+              }
+              return makeResponse({ success: true });
+            },
+            sleepImpl: instantSleep,
+          },
+        );
+        assert.equal(await legacyClient.start(), true);
+        await legacyClient.initialize();
+        const runtimeNotices = legacyLogs.logs.filter(
+          (l) => l.level === 'info' && l.msg.includes(legacyRuntimePath) && l.msg.includes('Python'),
+        );
+        assert.equal(runtimeNotices.length, 1, 'Legacy .runtime cleanup notice must be logged once');
+        assert.ok(fs.existsSync(legacyRuntimePath), 'Plugin must never auto-delete .runtime');
+        await legacyClient.stop();
+      } finally {
+        fs.rmSync(legacyTmpDir, { recursive: true, force: true });
+      }
 
       // Concurrent stop() during initialize() must not throw TypeError or mark initialized=true
       let resolveSlowLogin;
@@ -1949,6 +2047,7 @@ async function testHomebridgeV2CachedAccessoryRestart() {
       'Crosstrek PHEV Remote Start - Winter Defrost',
     );
     assert.deepEqual(hapWarnings, [], `Unexpected HAP-NodeJS warnings: ${hapWarnings.join('; ')}`);
+    handler2.dispose();
 
     // Boot #3: Migrate cached accessory stateful -> stateless buttons mode (even if switches had stale On=true)
     accessory.getServiceById(Service.Switch, 'remote-start-primary').updateCharacteristic(Characteristic.On, true);
@@ -2009,6 +2108,10 @@ async function testHomebridgeV2CachedAccessoryRestart() {
         !sanitizedFrag.includes('body{}'),
     );
     assert.ok(sanitizedFrag.includes('503 Service Unavailable'));
+    assert.equal(
+      formatLogError({ message: 'HTTP 503 Service Unavailable' }),
+      'HTTP 503 Service Unavailable',
+    );
 
     // Non-array additionalPresets & bounded polling intervals (no 32-bit timer overflow) + non-remote wake skip + startup retry
     const retryApi = new HomebridgeAPI();

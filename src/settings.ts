@@ -108,9 +108,36 @@ export function redactVins(text: string): string {
   return text.replace(VIN_PATTERN, '[VIN]');
 }
 
+/** Converts primitive scalar values (`string`, `number`, `boolean`, `bigint`) to string; returns `null` for objects/symbols/nullish. */
+export function toScalarString(val: unknown): string | null {
+  if (typeof val === 'string') {
+    return val;
+  }
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') {
+    return String(val);
+  }
+  return null;
+}
+
+/** Extracts an error message from Error instances, `{ message }` error-like objects, or primitive scalars. */
+export function extractErrorText(err: unknown): string | null {
+  if (err instanceof Error) {
+    return err.message;
+  }
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'message' in err &&
+    typeof err.message === 'string'
+  ) {
+    return err.message;
+  }
+  return toScalarString(err);
+}
+
 /** Shows only the last 4 characters of an identifier (e.g. the MySubaru device ID) in logs. */
 export function maskIdentifier(id: unknown): string {
-  const s = String(id ?? '');
+  const s = toScalarString(id) ?? '';
   return s.length > 4 ? `…${s.slice(-4)}` : '…';
 }
 
@@ -119,12 +146,7 @@ export function maskIdentifier(id: unknown): string {
  * and VINs, and collapses whitespace so Homebridge logs stay concise and single-line.
  */
 export function formatLogError(err: unknown): string {
-  const raw =
-    err instanceof Error
-      ? err.message
-      : typeof err === 'string'
-        ? err
-        : String(err ?? 'Unknown error');
+  const raw = extractErrorText(err) ?? 'Unknown error';
 
   let msg = raw;
   let endpoint = '';
@@ -149,7 +171,7 @@ export function formatLogError(err: unknown): string {
     const summary = stripHtmlMarkup(h1Match?.[1] || titleMatch?.[1] || '')
       .replace(/\s+/g, ' ')
       .trim();
-    const prefix = stripHtmlMarkup(msg.split(/<!DOCTYPE|<html/i)[0])
+    const prefix = stripHtmlMarkup(msg.split(/<!DOCTYPE|<html/i)[0] ?? '')
       .replace(/\s+/g, ' ')
       .trim()
       .replace(/:+$/, '');

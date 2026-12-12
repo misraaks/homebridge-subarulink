@@ -30,11 +30,9 @@ export interface IntentRunnerOptions<T> {
 }
 
 export class IntentRunner<T> {
-  private running = false;
   private disposed = false;
-  private inFlight: T | undefined;
-  private hasPending = false;
-  private pending: T | undefined;
+  private inFlight: { value: T } | null = null;
+  private pending: { value: T } | null = null;
   private idle: Promise<void> = Promise.resolve();
   private readonly isSame: (a: T, b: T) => boolean;
 
@@ -44,15 +42,15 @@ export class IntentRunner<T> {
 
   /** True while a command is running (or about to run from the queue). */
   public get busy(): boolean {
-    return this.running;
+    return this.inFlight !== null;
   }
 
   /** The most recent intent that is running or queued; undefined when idle. */
   public get latest(): T | undefined {
-    if (this.hasPending) {
-      return this.pending;
+    if (this.pending !== null) {
+      return this.pending.value;
     }
-    return this.running ? this.inFlight : undefined;
+    return this.inFlight !== null ? this.inFlight.value : undefined;
   }
 
   /** Resolves once the runner has finished all running and queued work. */
@@ -63,8 +61,7 @@ export class IntentRunner<T> {
   /** Prevents any queued work or post-completion callbacks from running on shutdown. */
   public dispose(): void {
     this.disposed = true;
-    this.hasPending = false;
-    this.pending = undefined;
+    this.pending = null;
   }
 
   /** Submits a desired intent, returning whether it started, queued, or was dropped as a duplicate. */
@@ -72,28 +69,25 @@ export class IntentRunner<T> {
     if (this.disposed) {
       return 'duplicate';
     }
-    if (!this.running) {
-      this.running = true;
-      this.inFlight = intent;
+    if (this.inFlight === null) {
+      this.inFlight = { value: intent };
       this.idle = this.drain();
       return 'started';
     }
-    if (this.isSame(intent, this.inFlight as T)) {
-      this.hasPending = false;
-      this.pending = undefined;
+    if (this.isSame(intent, this.inFlight.value)) {
+      this.pending = null;
       return 'duplicate';
     }
-    if (this.hasPending && this.isSame(intent, this.pending as T)) {
+    if (this.pending !== null && this.isSame(intent, this.pending.value)) {
       return 'duplicate';
     }
-    this.hasPending = true;
-    this.pending = intent;
+    this.pending = { value: intent };
     return 'queued';
   }
 
   private async drain(): Promise<void> {
-    for (;;) {
-      const current = this.inFlight as T;
+    while (this.inFlight !== null) {
+      const current = this.inFlight.value;
       let error: unknown;
       let ok = true;
       try {
@@ -104,22 +98,18 @@ export class IntentRunner<T> {
       }
 
       if (this.disposed) {
-        this.running = false;
-        this.inFlight = undefined;
-        this.hasPending = false;
-        this.pending = undefined;
+        this.inFlight = null;
+        this.pending = null;
         return;
       }
 
       // Advance state before notifying, so callbacks see what comes next.
-      const hadPending = this.hasPending;
-      if (hadPending) {
+      const hadPending = this.pending !== null;
+      if (this.pending !== null) {
         this.inFlight = this.pending;
-        this.hasPending = false;
-        this.pending = undefined;
+        this.pending = null;
       } else {
-        this.running = false;
-        this.inFlight = undefined;
+        this.inFlight = null;
       }
 
       try {

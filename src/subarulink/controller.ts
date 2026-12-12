@@ -6,12 +6,16 @@
  * Original Python library: https://github.com/G-Two/subarulink
  */
 
+import { toScalarString } from '../settings';
 import * as api from './apiConst';
 import {
   abortableSleep,
+  asRecord,
   Connection,
   ConnectionOptions,
   isAbortError,
+  isRecord,
+  SubaruApiResponse,
   SubaruLogger,
 } from './connection';
 import * as sc from './const';
@@ -26,6 +30,14 @@ import {
 import { AsyncMutex } from './mutex';
 
 export const SUBARULINK_PORT_VERSION = '0.7.21';
+
+export interface RawApiDataBucket {
+  switchVehicle?: Record<string, unknown>;
+  vehicleStatus?: SubaruApiResponse;
+  condition?: SubaruApiResponse;
+  climatePresetSettings?: SubaruApiResponse;
+  remoteEngineStartSettings?: SubaruApiResponse;
+}
 
 export interface VehicleInfo {
   model_year: string;
@@ -89,8 +101,17 @@ function isBadSensorValue(val: unknown): boolean {
   if (val === null || val === undefined) {
     return true;
   }
-  return sc.BAD_SENSOR_VALUES.includes(val as string | number | null) ||
-    sc.BAD_SENSOR_VALUES.includes(String(val));
+  if (typeof val === 'string') {
+    return sc.BAD_SENSOR_VALUES.includes(val);
+  }
+  if (typeof val === 'number') {
+    return sc.BAD_SENSOR_VALUES.includes(val) || sc.BAD_SENSOR_VALUES.includes(String(val));
+  }
+  if (typeof val === 'boolean') {
+    return false;
+  }
+  // Non-scalar values (objects/arrays/symbols) are not valid sensor readings
+  return true;
 }
 
 export class Controller {
@@ -102,7 +123,7 @@ export class Controller {
   private readonly vehicleLocks = new Map<string, AsyncMutex>();
   private readonly controllerLock = new AsyncMutex();
   private readonly sessionLock = new AsyncMutex();
-  private readonly rawApiData = new Map<string, Record<string, any>>();
+  private readonly rawApiData = new Map<string, RawApiDataBucket>();
   private pin: string;
   private pinLockout = false;
   private readonly signal?: AbortSignal;
@@ -298,7 +319,7 @@ export class Controller {
     return this.getVehicle(upper);
   }
 
-  public getRawData(vin: string): Record<string, any> {
+  public getRawData(vin: string): RawApiDataBucket {
     return this.rawApiData.get(vin.toUpperCase()) ?? {};
   }
 
@@ -310,7 +331,7 @@ export class Controller {
       await this.fetchClimatePresets(upper);
     }
     return vehicle.climate
-      .map((p) => (typeof p[sc.PRESET_NAME] === 'string' ? (p[sc.PRESET_NAME] as string) : ''))
+      .map((p) => (typeof p[sc.PRESET_NAME] === 'string' ? p[sc.PRESET_NAME] : ''))
       .filter(Boolean);
   }
 
@@ -454,7 +475,7 @@ export class Controller {
       throw new SubaruException(`Climate preset '${presetName}' does not exist`);
     }
 
-    let jsResp: Record<string, any> | null = null;
+    let jsResp: SubaruApiResponse | null = null;
     let triesLeft = 2;
     while (triesLeft > 0) {
       let retryAfterReset = false;
@@ -490,7 +511,7 @@ export class Controller {
       return success;
     }
     throw new SubaruException(
-      `Climate preset '${presetName}' failed (${String(jsResp?.errorCode ?? 'unknown')})`,
+      `Climate preset '${presetName}' failed (${toScalarString(jsResp?.errorCode) ?? 'unknown'})`,
     );
   }
 
@@ -510,13 +531,13 @@ export class Controller {
   private async get(
     url: string,
     params?: Record<string, string | number | boolean | null | undefined>,
-  ): Promise<Record<string, any>> {
+  ): Promise<SubaruApiResponse> {
     const jsResp = await this.connection.get(url, params);
     this.checkErrorCode(jsResp);
     return jsResp;
   }
 
-  private async post(url: string, jsonData?: unknown): Promise<Record<string, any>> {
+  private async post(url: string, jsonData?: unknown): Promise<SubaruApiResponse> {
     const jsResp = await this.connection.post(url, undefined, jsonData);
     this.checkErrorCode(jsResp);
     return jsResp;
@@ -533,8 +554,9 @@ export class Controller {
     return statuses.some((s) => err.message.includes(`HTTP ${s}`));
   }
 
-  private checkErrorCode(jsResp: Record<string, any>): void {
+  private checkErrorCode(jsResp: SubaruApiResponse): void {
     const error = jsResp.errorCode;
+    const errorStr = toScalarString(error) ?? 'unknown';
     if (error === api.API_ERROR_SOA_403 || error === api.API_ERROR_INVALID_TOKEN) {
       this.logger?.debug('SOA 403 / InvalidToken received - clearing session cookie');
       this.connection.resetSession();
@@ -545,22 +567,22 @@ export class Controller {
     ) {
       this.logger?.error('PIN is not valid for Subaru remote services');
       this.pinLockout = true;
-      throw new InvalidPIN(`Invalid PIN! (${String(error)})`);
+      throw new InvalidPIN(`Invalid PIN! (${errorStr})`);
     } else if (
       error === api.API_ERROR_SERVICE_ALREADY_STARTED ||
       error === api.API_ERROR_G1_SERVICE_ALREADY_STARTED
     ) {
       // Handled by caller retry loop
     } else if (error === api.API_ERROR_DEVICE_NOT_AUTHENTICATED) {
-      throw new InvalidCredentials(`2FA authentication required: ${String(error)}`);
+      throw new InvalidCredentials(`2FA authentication required: ${errorStr}`);
     } else if (error) {
-      this.logger?.error(`Unhandled Subaru API error code: ${String(error)}`);
-      throw new SubaruException(`Unhandled API error: ${String(error)}`);
+      this.logger?.error(`Unhandled Subaru API error code: ${errorStr}`);
+      throw new SubaruException(`Unhandled API error: ${errorStr}`);
     }
   }
 
-  private parseVehicle(vehicle: Record<string, any>): void {
-    const vin = String(vehicle.vin ?? '').toUpperCase();
+  private parseVehicle(vehicle: Record<string, unknown>): void {
+    const vin = (toScalarString(vehicle.vin) ?? '').toUpperCase();
     if (!vin) {
       return;
     }
@@ -574,16 +596,18 @@ export class Controller {
 
     const existing = this.vehicles.get(vin);
     this.vehicles.set(vin, {
-      model_year: String(vehicle[api.API_VEHICLE_MODEL_YEAR] ?? ''),
-      model_name: String(vehicle[api.API_VEHICLE_MODEL_NAME] ?? ''),
-      vehicle_name: String(vehicle[api.API_VEHICLE_NAME] ?? ''),
+      model_year: toScalarString(vehicle[api.API_VEHICLE_MODEL_YEAR]) ?? '',
+      model_name: toScalarString(vehicle[api.API_VEHICLE_MODEL_NAME]) ?? '',
+      vehicle_name: toScalarString(vehicle[api.API_VEHICLE_NAME]) ?? '',
       vehicle_features: Array.isArray(vehicle[api.API_VEHICLE_FEATURES])
-        ? vehicle[api.API_VEHICLE_FEATURES].map(String)
+        ? vehicle[api.API_VEHICLE_FEATURES].map((f) => toScalarString(f) ?? '').filter(Boolean)
         : [],
       subscription_features: Array.isArray(vehicle[api.API_VEHICLE_SUBSCRIPTION_FEATURES])
-        ? vehicle[api.API_VEHICLE_SUBSCRIPTION_FEATURES].map(String)
+        ? vehicle[api.API_VEHICLE_SUBSCRIPTION_FEATURES]
+            .map((f) => toScalarString(f) ?? '')
+            .filter(Boolean)
         : [],
-      subscription_status: String(vehicle[api.API_VEHICLE_SUBSCRIPTION_STATUS] ?? ''),
+      subscription_status: toScalarString(vehicle[api.API_VEHICLE_SUBSCRIPTION_STATUS]) ?? '',
       vehicle_status: existing?.vehicle_status ?? {},
       climate: existing?.climate ?? [],
       last_fetch: existing?.last_fetch ?? new Date(Date.UTC(1980, 0, 2, 1, 0, 0)),
@@ -591,11 +615,11 @@ export class Controller {
     });
   }
 
-  private async remoteQuery(vin: string, cmd: string): Promise<Record<string, any>> {
+  private async remoteQuery(vin: string, cmd: string): Promise<SubaruApiResponse> {
     const upper = vin.toUpperCase();
     return this.getVehicleLock(upper).runExclusive(async () => {
       let triesLeft = 2;
-      let jsResp: Record<string, any> | null = null;
+      let jsResp: SubaruApiResponse | null = null;
       while (triesLeft > 0) {
         let retryAfterReset = false;
         jsResp = await this.sessionLock.runExclusive(async () => {
@@ -626,7 +650,7 @@ export class Controller {
         }
       }
       throw new SubaruException(
-        `Remote query failed (${String(jsResp?.errorCode ?? 'unknown')})`,
+        `Remote query failed (${toScalarString(jsResp?.errorCode) ?? 'unknown'})`,
       );
     });
   }
@@ -636,7 +660,7 @@ export class Controller {
     cmd: string,
     pollUrl: string,
     data?: Record<string, unknown>,
-  ): Promise<[boolean, Record<string, any>]> {
+  ): Promise<[boolean, SubaruApiResponse]> {
     const upper = vin.toUpperCase();
     let attempts = 0;
     while (attempts < MAX_REMOTE_COMMAND_RETRIES) {
@@ -664,13 +688,13 @@ export class Controller {
     cmd: string,
     data: Record<string, unknown> | undefined,
     pollUrl: string,
-  ): Promise<[boolean, boolean, Record<string, any>]> {
+  ): Promise<[boolean, boolean, SubaruApiResponse]> {
     const apiGen = this.effectiveApiGen(vin);
     const formData: Record<string, unknown> = {
       pin: this.pin,
       delay: 0,
       vin,
-      ...(data ?? {}),
+      ...data,
     };
 
     const jsResp = await this.sessionLock.runExclusive(async () => {
@@ -700,7 +724,8 @@ export class Controller {
       return [true, false, jsResp];
     }
     if (jsResp.success) {
-      const reqId = String(jsResp.data?.[api.API_SERVICE_REQ_ID] ?? '');
+      const respData = asRecord(jsResp.data);
+      const reqId = toScalarString(respData[api.API_SERVICE_REQ_ID]) ?? '';
       const [success, pollResp] = await this.waitRequestStatus(vin, reqId, pollUrl);
       return [false, success, pollResp];
     }
@@ -712,11 +737,11 @@ export class Controller {
     cmd: string,
     data?: Record<string, unknown>,
     pollUrl = api.API_REMOTE_SVC_STATUS,
-  ): Promise<[boolean, Record<string, any>]> {
+  ): Promise<[boolean, SubaruApiResponse]> {
     const formData: Record<string, unknown> = {
       delay: 0,
       vin,
-      ...(data ?? {}),
+      ...data,
     };
     if (!this.getRemoteStatus(vin)) {
       throw new VehicleNotSupported('Active MySubaru Security Plus subscription required.');
@@ -724,9 +749,9 @@ export class Controller {
     return this.remoteCommand(vin, cmd, pollUrl, formData);
   }
 
-  private async getVehicleStatus(vin: string): Promise<Record<string, any>> {
+  private async getVehicleStatus(vin: string): Promise<SubaruApiResponse> {
     let triesLeft = 2;
-    let jsResp: Record<string, any> | null = null;
+    let jsResp: SubaruApiResponse | null = null;
     while (triesLeft > 0) {
       let retryAfterReset = false;
       jsResp = await this.sessionLock.runExclusive(async () => {
@@ -814,9 +839,12 @@ export class Controller {
     const url = isG2 ? api.API_G2_LOCATE_UPDATE : api.API_G1_LOCATE_UPDATE;
     const pollUrl = isG2 ? api.API_G2_LOCATE_STATUS : api.API_G1_LOCATE_STATUS;
     const [, jsResp] = await this.remoteCommand(vin, url, pollUrl);
-    if (jsResp.success && jsResp.data?.result) {
-      this.parseLocation(vin, jsResp.data.result as Record<string, unknown>);
-      return true;
+    if (jsResp.success) {
+      const respData = asRecord(jsResp.data);
+      if (respData.result) {
+        this.parseLocation(vin, asRecord(respData.result));
+        return true;
+      }
     }
     return false;
   }
@@ -837,7 +865,7 @@ export class Controller {
     reqId: string,
     pollUrl: string,
     attempts = DEFAULT_WAIT_ATTEMPTS,
-  ): Promise<[boolean, Record<string, any>]> {
+  ): Promise<[boolean, SubaruApiResponse]> {
     const params = { [api.API_SERVICE_REQ_ID]: reqId };
     let attemptsLeft = attempts;
     let pollIntervalMs = 2_000;
@@ -845,7 +873,7 @@ export class Controller {
 
     while (attemptsLeft > 0) {
       let resetAndRetry = false;
-      let jsResp: Record<string, any> | null = null;
+      let jsResp: SubaruApiResponse | null = null;
       try {
         jsResp = await this.sessionLock.runExclusive(async () => {
           try {
@@ -881,7 +909,7 @@ export class Controller {
       }
 
       if (jsResp.errorCode) {
-        const error = String(jsResp.errorCode);
+        const error = toScalarString(jsResp.errorCode) || 'unknown';
         if (this.isSessionRetryError(error)) {
           attemptsLeft--;
           await this.sleepImpl(pollIntervalMs, this.signal);
@@ -890,16 +918,18 @@ export class Controller {
         throw new RemoteServiceFailure(`Remote service request failed: ${error}`);
       }
 
-      const data = jsResp.data as Record<string, any> | undefined;
-      if (data) {
+      if (isRecord(jsResp.data)) {
+        const data = jsResp.data;
         const state = data.remoteServiceState;
         if (state === api.API_SERVICE_STATE_FINISHED) {
           if (data.success) {
             return [true, jsResp];
           }
-          let reason = String(data.errorCode || jsResp.errorCode || 'unknown');
-          if (data.errorDescription) {
-            reason = `${reason}: ${String(data.errorDescription)}`;
+          const rawCode = data.errorCode || jsResp.errorCode;
+          let reason = (rawCode ? toScalarString(rawCode) : null) || 'unknown';
+          const errDesc = data.errorDescription ? toScalarString(data.errorDescription) : null;
+          if (errDesc) {
+            reason = `${reason}: ${errDesc}`;
           }
           throw new RemoteServiceFailure(`Remote service request completed but failed: ${reason}`);
         }
@@ -936,8 +966,8 @@ export class Controller {
     const rawBucket = this.rawApiData.get(upper) ?? {};
     this.rawApiData.set(upper, rawBucket);
 
-    let subaruResp: Record<string, any> | null = null;
-    let userResp: Record<string, any> | null = null;
+    let subaruResp: SubaruApiResponse | null = null;
+    let userResp: SubaruApiResponse | null = null;
     let triesLeft = 2;
 
     while (triesLeft > 0) {
@@ -990,12 +1020,15 @@ export class Controller {
       let parsed: Record<string, unknown> | null = null;
       if (typeof item === 'string') {
         try {
-          parsed = JSON.parse(item) as Record<string, unknown>;
+          const decoded: unknown = JSON.parse(item);
+          if (isRecord(decoded)) {
+            parsed = decoded;
+          }
         } catch {
           continue;
         }
-      } else if (item && typeof item === 'object') {
-        parsed = item as Record<string, unknown>;
+      } else if (isRecord(item)) {
+        parsed = item;
       }
       if (!parsed) {
         continue;
@@ -1011,11 +1044,11 @@ export class Controller {
     const userData = userResp.data;
     if (typeof userData === 'string' && userData.trim()) {
       try {
-        const parsedUser = JSON.parse(userData);
+        const parsedUser: unknown = JSON.parse(userData);
         if (Array.isArray(parsedUser)) {
           for (const entry of parsedUser) {
-            if (entry && typeof entry === 'object') {
-              presets.push(entry as Record<string, unknown>);
+            if (isRecord(entry)) {
+              presets.push(entry);
             }
           }
         }
@@ -1024,8 +1057,8 @@ export class Controller {
       }
     } else if (Array.isArray(userData)) {
       for (const entry of userData) {
-        if (entry && typeof entry === 'object') {
-          presets.push(entry as Record<string, unknown>);
+        if (isRecord(entry)) {
+          presets.push(entry);
         }
       }
     }
@@ -1046,7 +1079,7 @@ export class Controller {
       return result;
     }
     for (const field of [sc.HEAT_SEAT_LEFT, sc.HEAT_SEAT_RIGHT]) {
-      const val = String(result[field] ?? sc.HEAT_SEAT_OFF).toUpperCase();
+      const val = (toScalarString(result[field]) ?? sc.HEAT_SEAT_OFF).toUpperCase();
       if (val.includes('_HEAT') && !hasHeated) {
         result[field] = sc.HEAT_SEAT_OFF;
       } else if (val.includes('_COOL') && !hasVentilated) {
@@ -1064,8 +1097,8 @@ export class Controller {
     }
   }
 
-  private parseVehicleStatus(jsResp: Record<string, any>, vin: string): Record<string, unknown> {
-    const data = (jsResp.data ?? {}) as Record<string, any>;
+  private parseVehicleStatus(jsResp: SubaruApiResponse, vin: string): Record<string, unknown> {
+    const data = asRecord(jsResp.data);
     const oldStatus = this.getVehicle(vin).vehicle_status;
     const status: Record<string, unknown> = {};
 
@@ -1136,8 +1169,8 @@ export class Controller {
     return status;
   }
 
-  private parseCondition(jsResp: Record<string, any>, vin: string): Record<string, unknown> {
-    const data = ((jsResp.data ?? {}).result ?? {}) as Record<string, any>;
+  private parseCondition(jsResp: SubaruApiResponse, vin: string): Record<string, unknown> {
+    const data = asRecord(asRecord(jsResp.data).result);
     const features = this.getVehicle(vin).vehicle_features;
 
     const keepData: Record<string, unknown> = {

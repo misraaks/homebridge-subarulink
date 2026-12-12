@@ -8,15 +8,15 @@
 
 export const API_VERSION = '/g2v33';
 
-export const API_SERVER: Record<string, string> = {
+export const API_SERVER = {
   USA: 'mobileapi.prod.subarucs.com',
   CAN: 'mobileapi.ca.prod.subarucs.com',
-};
+} as const;
 
-export const API_MOBILE_APP: Record<string, string> = {
+export const API_MOBILE_APP = {
   USA: 'com.subaru.telematics.app.remote',
   CAN: 'ca.subaru.telematics.remote',
-};
+} as const;
 
 // Same API for g1 and g2
 export const API_LOGIN = '/login.json';

@@ -42,6 +42,12 @@ jobs:
           save-cache: ${{ matrix.node-version == '24.x' }}
           require-lockfile: true
 
+      - name: Typecheck TypeScript
+        run: pnpm run typecheck
+
+      - name: Lint with Oxlint
+        run: pnpm run lint
+
       - name: Build TypeScript
         run: pnpm run build
 
