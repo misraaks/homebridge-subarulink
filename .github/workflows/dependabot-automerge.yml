@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   automerge:
-    name: Enable Auto-Merge (Dev Minor/Patch)
+    name: Enable Auto-Merge (Dev & Actions Minor/Patch)
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     if: github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]'
@@ -22,13 +22,14 @@ jobs:
     steps:
       - name: Fetch Dependabot metadata
         id: metadata
-        uses: dependabot/fetch-metadata@v3
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Enable squash auto-merge for minor/patch devDependencies
+      - name: Enable squash auto-merge for minor/patch devDependencies and GitHub Actions
         if: >-
-          steps.metadata.outputs.dependency-type == 'direct:development' &&
+          (steps.metadata.outputs.dependency-type == 'direct:development' ||
+           steps.metadata.outputs.package-ecosystem == 'github_actions') &&
           (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
            steps.metadata.outputs.update-type == 'version-update:semver-minor')
         env:

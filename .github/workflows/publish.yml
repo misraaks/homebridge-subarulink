@@ -2,23 +2,20 @@ name: Publish to npm
 
 on:
   push:
-    branches: [main]
-    paths:
-      - 'package.json'
-  release:
-    types: [published]
-  workflow_dispatch:
+    tags:
+      - 'v*'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   publish:
     name: Release & Publish to npm (OIDC Provenance)
+    environment: npm-publish
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -27,58 +24,88 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
-      - name: Check if package.json version is already published
-        id: check
+      - name: Validate release tag, version, and channel
+        id: validate
         run: |
           set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
           PKG_NAME=$(node -p "require('./package.json').name")
-          VERSION=$(node -p "require('./package.json').version")
-          TAG="v${VERSION}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          PKG_VERSION=$(node -p "require('./package.json').version")
 
-          if npm view "${PKG_NAME}@${VERSION}" version >/dev/null 2>&1; then
-            echo "${PKG_NAME}@${VERSION} is already published on npm; skipping."
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+            echo "::error::Invalid release tag '${TAG}'. Expected vX.Y.Z or vX.Y.Z-(alpha|beta|rc).N"
+            exit 1
+          fi
+
+          EXPECTED_TAG="v${PKG_VERSION}"
+          if [ "$TAG" != "$EXPECTED_TAG" ]; then
+            echo "::error::Tag '${TAG}' does not match package.json version '${PKG_VERSION}' (expected '${EXPECTED_TAG}')."
+            exit 1
+          fi
+
+          PRERELEASE_CHANNEL="${BASH_REMATCH[3]:-}"
+          if [ -n "$PRERELEASE_CHANNEL" ]; then
+            DIST_TAG="$PRERELEASE_CHANNEL"
+            IS_PRERELEASE="true"
+            echo "Prerelease tag detected: ${TAG} -> npm dist-tag '${DIST_TAG}'"
+          else
+            DIST_TAG="latest"
+            IS_PRERELEASE="false"
+            git fetch --no-tags origin main
+            if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+              echo "::error::Stable tag '${TAG}' (${GITHUB_SHA}) must point to a commit reachable from origin/main."
+              exit 1
+            fi
+            echo "Stable release tag detected on main: ${TAG} -> npm dist-tag 'latest'"
+          fi
+
+          echo "version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "dist_tag=${DIST_TAG}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+          if npm view "${PKG_NAME}@${PKG_VERSION}" version >/dev/null 2>&1; then
+            echo "${PKG_NAME}@${PKG_VERSION} is already published on npm; skipping publish."
             echo "should_publish=false" >> "$GITHUB_OUTPUT"
           else
-            echo "New version detected (${PKG_NAME}@${VERSION}); proceeding with release and publish."
+            echo "New version detected (${PKG_NAME}@${PKG_VERSION}); proceeding with build, test, and publish."
             echo "should_publish=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Setup Node.js
-        if: steps.check.outputs.should_publish == 'true'
-        uses: actions/setup-node@v7
+        if: steps.validate.outputs.should_publish == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24.x'
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
 
       - name: Set up pnpm and install dependencies
-        if: steps.check.outputs.should_publish == 'true'
-        uses: pnpm/setup@v3
+        if: steps.validate.outputs.should_publish == 'true'
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3
         with:
           node-version-file: false
           cache: true
           require-lockfile: true
 
       - name: Build TypeScript
-        if: steps.check.outputs.should_publish == 'true'
+        if: steps.validate.outputs.should_publish == 'true'
         run: pnpm run build
 
       - name: Bootstrap Python >=3.14 & subarulink
-        if: steps.check.outputs.should_publish == 'true'
+        if: steps.validate.outputs.should_publish == 'true'
         run: pnpm run bootstrap
 
       - name: Run smoke & integration test suite
-        if: steps.check.outputs.should_publish == 'true'
+        if: steps.validate.outputs.should_publish == 'true'
         run: pnpm test
 
       - name: Verify built package contents
-        if: steps.check.outputs.should_publish == 'true'
+        if: steps.validate.outputs.should_publish == 'true'
         run: |
           node -e '
             const fs = require("node:fs");
@@ -100,21 +127,27 @@ jobs:
           '
 
       - name: Publish to npm with provenance
-        if: steps.check.outputs.should_publish == 'true'
-        run: npm publish --provenance --access public --ignore-scripts
+        if: steps.validate.outputs.should_publish == 'true'
+        run: npm publish --provenance --access public --ignore-scripts --tag "${{ steps.validate.outputs.dist_tag }}"
 
-      - name: Create GitHub Release and tag automatically
-        if: steps.check.outputs.should_publish == 'true'
+      - name: Create GitHub Release automatically
+        if: steps.validate.outputs.should_publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.check.outputs.tag }}
+          TAG: ${{ steps.validate.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.validate.outputs.is_prerelease }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "GitHub Release $TAG already exists."
           else
+            EXTRA_FLAGS=()
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              EXTRA_FLAGS+=(--prerelease)
+            fi
             gh release create "$TAG" \
-              --target "$GITHUB_SHA" \
+              --verify-tag \
               --title "$TAG" \
-              --generate-notes
+              --generate-notes \
+              "${EXTRA_FLAGS[@]}"
           fi
