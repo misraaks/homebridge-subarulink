@@ -1,4 +1,4 @@
-import { CharacteristicValue, PlatformAccessory, Service } from 'homebridge';
+import { CharacteristicValue, PlatformAccessory, Service, WithUUID } from 'homebridge';
 import { IntentOutcome, IntentRunner } from './intentRunner';
 import { SubaruLinkPlatform } from './platform';
 import {
@@ -140,7 +140,8 @@ export class SubaruVehicleAccessory {
       onSuccess: (intent) => this.onEngineSucceeded(intent),
       onFailure: (intent, err) => this.onEngineFailed(intent, err),
       isSame: (a, b) =>
-        a.kind === b.kind && (a.kind === 'stop' || a.preset === (b as { preset: string }).preset),
+        (a.kind === 'stop' && b.kind === 'stop') ||
+        (a.kind === 'start' && b.kind === 'start' && a.preset === b.preset),
       onCallbackError,
     });
 
@@ -216,8 +217,8 @@ export class SubaruVehicleAccessory {
 
     // 1. Accessory Information
     this.accessory
-      .getService(Service.AccessoryInformation)!
-      .setCharacteristic(Characteristic.Name, sanitizeHapName(this.vehicle.name, 'Subaru'))
+      .getService(Service.AccessoryInformation)
+      ?.setCharacteristic(Characteristic.Name, sanitizeHapName(this.vehicle.name, 'Subaru'))
       .setCharacteristic(Characteristic.Manufacturer, 'Subaru')
       .setCharacteristic(
         Characteristic.Model,
@@ -228,7 +229,7 @@ export class SubaruVehicleAccessory {
 
     // 2. Door Lock Service (stateful LockMechanism or opt-in stateless Lock/Unlock buttons)
     if (this.statelessButtons) {
-      for (const svc of [...this.accessory.services]) {
+      for (const svc of this.accessory.services.slice()) {
         if (svc.UUID === Service.LockMechanism.UUID) {
           this.accessory.removeService(svc);
         }
@@ -289,7 +290,7 @@ export class SubaruVehicleAccessory {
           .onGet(() => this.lockTargetState)
           .onSet(this.handleLockTargetSet.bind(this));
       } else {
-        for (const svc of [...this.accessory.services]) {
+        for (const svc of this.accessory.services.slice()) {
           if (svc.UUID === Service.LockMechanism.UUID) {
             this.accessory.removeService(svc);
           }
@@ -305,17 +306,18 @@ export class SubaruVehicleAccessory {
       const primaryName = sanitizeHapName(`${this.vehicle.name} Remote Start - ${defaultPreset}`);
       activePresetSubtypes.add('remote-start-primary');
 
-      this.primaryResSwitch = this.getOrAddService(
+      const primarySwitch = this.getOrAddService(
         Service.Switch,
         primaryName,
         'remote-start-primary',
       );
+      this.primaryResSwitch = primarySwitch;
       if (this.statelessButtons) {
-        this.primaryResSwitch
+        primarySwitch
           .updateCharacteristic(Characteristic.On, false)
           .getCharacteristic(Characteristic.On)
           .onGet(() => false)
-          .onSet((val) => this.pressStart(val, this.primaryResSwitch!, defaultPreset));
+          .onSet((val) => this.pressStart(val, primarySwitch, defaultPreset));
 
         this.stopEngineButton = this.getOrAddService(
           Service.Switch,
@@ -388,7 +390,7 @@ export class SubaruVehicleAccessory {
     }
 
     // Prune any stale cached remote-start switches no longer configured
-    for (const svc of [...this.accessory.services]) {
+    for (const svc of this.accessory.services.slice()) {
       if (
         svc.UUID === Service.Switch.UUID &&
         svc.subtype?.startsWith('remote-start-') &&
@@ -485,7 +487,7 @@ export class SubaruVehicleAccessory {
         }
       }
     } else {
-      for (const svc of [...this.accessory.services]) {
+      for (const svc of this.accessory.services.slice()) {
         if (svc.UUID === Service.ContactSensor.UUID && svc.subtype?.startsWith('sensor-')) {
           this.accessory.removeService(svc);
         }
@@ -530,7 +532,11 @@ export class SubaruVehicleAccessory {
     this.wakeRunner.dispose();
   }
 
-  private getOrAddService(serviceClass: any, displayName: string, subType: string): Service {
+  private getOrAddService(
+    serviceClass: WithUUID<typeof Service>,
+    displayName: string,
+    subType: string,
+  ): Service {
     const safeName = sanitizeHapName(displayName);
     const svc =
       this.accessory.getServiceById(serviceClass, subType) ||
@@ -549,7 +555,7 @@ export class SubaruVehicleAccessory {
     service.setCharacteristic(Characteristic.ConfiguredName, safeName);
   }
 
-  private removeServiceIfPresent(serviceType: any, subType: string): void {
+  private removeServiceIfPresent(serviceType: WithUUID<typeof Service>, subType: string): void {
     const existing = this.accessory.getServiceById(serviceType, subType);
     if (existing) {
       this.accessory.removeService(existing);
@@ -647,7 +653,11 @@ export class SubaruVehicleAccessory {
         : Characteristic.LockTargetState.SECURED;
     this.lockService.updateCharacteristic(Characteristic.LockTargetState, this.lockTargetState);
     // The car may still have acted (e.g. MySubaru timed out confirming), so resync from telemetry.
-    void this.refreshTelemetry({ force: true });
+    this.refreshTelemetry({ force: true }).catch((err: unknown) => {
+      this.platform.log.debug(
+        `[${this.vehicle.name}] Post-failure telemetry resync error: ${formatLogError(err)}`,
+      );
+    });
   }
 
   // ---- Remote engine start / stop ---------------------------------------
@@ -1098,7 +1108,7 @@ export class SubaruVehicleAccessory {
       this.platform.log.debug(
         `[${this.vehicle.name}] Telemetry refreshed (odometer=${telemetry.odometer ?? 'N/A'}, state=${telemetry.vehicle_state ?? 'N/A'})`,
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       this.consecutiveRefreshFailures++;
       const conciseErr = formatLogError(err);
       if (options.wake || this.consecutiveRefreshFailures === 3) {

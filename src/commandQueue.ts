@@ -41,8 +41,7 @@ interface Entry {
   label: string;
   priority: number;
   seq: number;
-  task: () => Promise<unknown>;
-  resolve: (value: unknown) => void;
+  run: () => Promise<void>;
   reject: (err: unknown) => void;
 }
 
@@ -117,8 +116,7 @@ export class CommandQueue {
         label,
         priority: runOptions.priority ?? 0,
         seq: this.seq++,
-        task,
-        resolve: resolve as (value: unknown) => void,
+        run: () => task().then(resolve, reject),
         reject,
       });
       if (ahead > 0) {
@@ -189,9 +187,7 @@ export class CommandQueue {
         const entry = this.takeNext();
         this.executing = true;
         try {
-          entry.resolve(await entry.task());
-        } catch (err) {
-          entry.reject(err);
+          await entry.run();
         } finally {
           this.executing = false;
           this.lastFinishedAt = this.now();
@@ -211,13 +207,18 @@ export class CommandQueue {
       const candidate = this.waiting[i];
       const current = this.waiting[best];
       if (
-        candidate.priority > current.priority ||
-        (candidate.priority === current.priority && candidate.seq < current.seq)
+        candidate &&
+        current &&
+        (candidate.priority > current.priority ||
+          (candidate.priority === current.priority && candidate.seq < current.seq))
       ) {
         best = i;
       }
     }
     const [entry] = this.waiting.splice(best, 1);
+    if (!entry) {
+      throw new Error('CommandQueue.takeNext called when empty');
+    }
     const overtaken = this.waiting.filter((e) => e.seq < entry.seq).map((e) => e.label);
     if (overtaken.length > 0) {
       try {

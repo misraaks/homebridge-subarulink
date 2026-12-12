@@ -23,6 +23,11 @@ interface InternalCookie extends StoredCookie {
   creationOrder: number;
 }
 
+/** Type guard checking that `val` is a non-null plain object record (not an array). */
+export function isRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
 const CONTROL_OR_SEMI_RE = /[\r\n;]/;
 const INVALID_HOST_RE = /[\s/?#@\\]/;
 
@@ -148,8 +153,8 @@ export class CookieJar {
       let expiresMs: number | null = null;
       let rejectedDomain = false;
 
-      for (let i = 1; i < segments.length; i++) {
-        const attr = segments[i].trim();
+      for (const segment of segments.slice(1)) {
+        const attr = segment.trim();
         if (!attr) {
           continue;
         }
@@ -352,10 +357,10 @@ export class CookieJar {
 
     try {
       for (const raw of rawCookies) {
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        if (!isRecord(raw)) {
           throw new Error('Invalid cookie entry');
         }
-        const entry = raw as Record<string, unknown>;
+        const entry = raw;
         const name = entry.name;
         const value = entry.value;
         if (

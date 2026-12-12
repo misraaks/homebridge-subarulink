@@ -24,8 +24,8 @@ import {
   API_VALIDATE_SESSION,
   API_VERSION,
 } from './apiConst';
-import { stripHtmlMarkup } from '../settings';
-import { CookieJar } from './cookieJar';
+import { stripHtmlMarkup, toScalarString } from '../settings';
+import { CookieJar, isRecord } from './cookieJar';
 import {
   IncompleteCredentials,
   InvalidCredentials,
@@ -34,6 +34,8 @@ import {
 } from './exceptions';
 import { AsyncMutex } from './mutex';
 
+export { isRecord };
+
 export type FetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
 export interface SubaruLogger {
@@ -41,6 +43,18 @@ export interface SubaruLogger {
   info(message: string, ...parameters: unknown[]): void;
   warn(message: string, ...parameters: unknown[]): void;
   error(message: string, ...parameters: unknown[]): void;
+}
+
+export interface SubaruApiResponse extends Record<string, unknown> {
+  success?: unknown;
+  errorCode?: unknown;
+  data?: unknown;
+  serviceType?: unknown;
+}
+
+/** Narrows an unknown JSON value to a plain object record, returning `{}` otherwise. */
+export function asRecord(val: unknown): Record<string, unknown> {
+  return isRecord(val) ? val : {};
 }
 
 export interface ConnectionOptions {
@@ -62,11 +76,12 @@ const MOBILE_USER_AGENT =
   'Mozilla/5.0 (Linux; Android 10; Android SDK built for x86 Build/QSR1.191030.002; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/74.0.3729.185 Mobile Safari/537.36';
 
 export function isAbortError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') {
+  if (!isRecord(err) && !(err instanceof Error)) {
     return false;
   }
-  const e = err as { name?: string; code?: string };
-  return e.name === 'AbortError' || e.code === 'ABORT_ERR';
+  const name = 'name' in err && typeof err.name === 'string' ? err.name : undefined;
+  const code = 'code' in err && typeof err.code === 'string' ? err.code : undefined;
+  return name === 'AbortError' || code === 'ABORT_ERR';
 }
 
 export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -153,7 +168,7 @@ export class Connection {
   private readonly password: string;
   private readonly deviceId: number;
   private readonly deviceName: string;
-  private readonly country: string;
+  private readonly country: 'USA' | 'CAN';
   private apiVersion = API_VERSION;
   private apiVersionRetries = 0;
   private readonly lock = new AsyncMutex();
@@ -198,7 +213,7 @@ export class Connection {
     this.baseHeaders = {
       'User-Agent': MOBILE_USER_AGENT,
       Origin: 'file://',
-      'X-Requested-With': API_MOBILE_APP[this.country] ?? API_MOBILE_APP.USA,
+      'X-Requested-With': API_MOBILE_APP[this.country],
       'Accept-Language': 'en-US,en;q=0.9',
       'Accept-Encoding': 'gzip, deflate',
       Accept: '*/*',
@@ -206,7 +221,7 @@ export class Connection {
   }
 
   public get serverHost(): string {
-    return API_SERVER[this.country] ?? API_SERVER.USA;
+    return API_SERVER[this.country];
   }
 
   public get currentApiVersion(): string {
@@ -366,7 +381,7 @@ export class Connection {
   public async get(
     url: string,
     params?: Record<string, string | number | boolean | null | undefined>,
-  ): Promise<Record<string, any>> {
+  ): Promise<SubaruApiResponse> {
     if (!this.authenticated) {
       return {};
     }
@@ -377,7 +392,7 @@ export class Connection {
     url: string,
     params?: Record<string, string | number | boolean | null | undefined>,
     jsonData?: unknown,
-  ): Promise<Record<string, any>> {
+  ): Promise<SubaruApiResponse> {
     if (!this.authenticated) {
       return {};
     }
@@ -416,11 +431,14 @@ export class Connection {
       this.authenticated = true;
       this.sessionLoginTimeSec = Date.now() / 1000;
       this.sessionEpoch++;
-      const data = (jsResp.data ?? {}) as Record<string, any>;
+      const data = asRecord(jsResp.data);
       this.registered = Boolean(data.deviceRegistered);
       const rawVehicles = Array.isArray(data.vehicles) ? data.vehicles : [];
       this.listOfVins = rawVehicles
-        .map((v: any) => (typeof v?.vin === 'string' ? v.vin : ''))
+        .map((v) => {
+          const rec = asRecord(v);
+          return typeof rec.vin === 'string' ? rec.vin : '';
+        })
         .filter(Boolean);
       this.currentVin = '';
       return true;
@@ -430,7 +448,7 @@ export class Connection {
     this.currentVin = '';
 
     if (jsResp.errorCode) {
-      const error = String(jsResp.errorCode || 'Unknown authentication error');
+      const error = toScalarString(jsResp.errorCode) || 'Unknown authentication error';
       const lockoutCodes = new Set([
         API_ERROR_INVALID_ACCOUNT,
         API_ERROR_INVALID_CREDENTIALS,
@@ -473,7 +491,7 @@ export class Connection {
     const jsResp = await this.get(API_SELECT_VEHICLE, params);
     if (jsResp.success) {
       this.currentVin = vin;
-      return (jsResp.data ?? null) as Record<string, unknown> | null;
+      return isRecord(jsResp.data) ? jsResp.data : null;
     }
     if (!jsResp.success && jsResp.errorCode === API_ERROR_VEHICLE_SETUP) {
       this.logger?.warn('VEHICLESETUPERROR received. Resetting session.');
@@ -482,7 +500,7 @@ export class Connection {
     }
     this.resetSession();
     throw new SubaruException(
-      `Failed to switch vehicle ${String(jsResp.errorCode ?? 'unknown')} - resetting session.`,
+      `Failed to switch vehicle ${toScalarString(jsResp.errorCode) ?? 'unknown'} - resetting session.`,
     );
   }
 
@@ -491,21 +509,26 @@ export class Connection {
     for (const vin of this.listOfVins) {
       const params = { vin, _: Math.floor(Date.now() / 1000) };
       const jsResp = await this.get(API_SELECT_VEHICLE, params);
-      if (!('data' in jsResp) || !jsResp.data || typeof jsResp.data !== 'object') {
+      if (!('data' in jsResp) || !isRecord(jsResp.data)) {
         throw new SubaruException(`Unexpected response fetching vehicle data for ${vin}`);
       }
-      this.vehicles.push(jsResp.data as Record<string, unknown>);
+      this.vehicles.push(jsResp.data);
       this.currentVin = vin;
     }
   }
 
   private async getContactMethods(): Promise<void> {
     const jsResp = await this.open(API_2FA_CONTACT, { method: 'POST' });
-    if (jsResp && jsResp.data && typeof jsResp.data === 'object' && !Array.isArray(jsResp.data)) {
-      this.authContactOptions = jsResp.data as Record<string, string>;
-    } else {
-      this.authContactOptions = {};
+    const contacts: Record<string, string> = {};
+    if (isRecord(jsResp.data)) {
+      for (const [k, v] of Object.entries(jsResp.data)) {
+        const s = toScalarString(v);
+        if (s !== null) {
+          contacts[k] = s;
+        }
+      }
     }
+    this.authContactOptions = contacts;
   }
 
   private bumpApiVersion(): boolean {
@@ -540,7 +563,7 @@ export class Connection {
       params?: Record<string, string | number | boolean | null | undefined>;
       baseUrl?: string;
     },
-  ): Promise<Record<string, any>> {
+  ): Promise<SubaruApiResponse> {
     const managedVersion = !options.baseUrl;
 
     return this.lock.runExclusive(async () => {
@@ -552,9 +575,7 @@ export class Connection {
             throw createAbortError(this.signal.reason);
           }
 
-          const baseUrl = managedVersion
-            ? `https://${this.serverHost}${this.apiVersion}`
-            : options.baseUrl!;
+          const baseUrl = options.baseUrl ?? `https://${this.serverHost}${this.apiVersion}`;
           const initialUrl = new URL(baseUrl + urlPath);
           appendQueryParams(initialUrl, options.params);
 
@@ -580,7 +601,7 @@ export class Connection {
             while (true) {
               const reqHeaders: Record<string, string> = {
                 ...this.baseHeaders,
-                ...(options.headers ?? {}),
+                ...options.headers,
               };
               if (contentType && currentBody !== undefined) {
                 reqHeaders['Content-Type'] = contentType;
@@ -681,14 +702,26 @@ export class Connection {
             if (err instanceof SubaruException) {
               throw err;
             }
-            const e = err as { name?: string; message?: string };
-            if (e?.name === 'TimeoutError') {
+            const errName =
+              typeof err === 'object' && err !== null && 'name' in err && typeof err.name === 'string'
+                ? err.name
+                : undefined;
+            if (errName === 'TimeoutError') {
               throw new SubaruException(`HTTP request timed out [${currentUrl.pathname}]`, {
                 cause: err,
               });
             }
+            const errMsg =
+              err instanceof Error
+                ? err.message
+                : typeof err === 'object' &&
+                    err !== null &&
+                    'message' in err &&
+                    typeof err.message === 'string'
+                  ? err.message
+                  : (toScalarString(err) ?? 'Unknown error');
             throw new SubaruException(
-              `Network error: ${e?.message || String(err)} [${currentUrl.pathname}]`,
+              `Network error: ${errMsg || 'Unknown error'} [${currentUrl.pathname}]`,
               { cause: err },
             );
           }
@@ -716,15 +749,13 @@ export class Connection {
           }
 
           if (
-            !jsResp ||
-            typeof jsResp !== 'object' ||
-            Array.isArray(jsResp) ||
+            !isRecord(jsResp) ||
             (!('success' in jsResp) && !('serviceType' in jsResp))
           ) {
             throw new SubaruException(`Unexpected response [${currentUrl.pathname}]`);
           }
 
-          return jsResp as Record<string, any>;
+          return jsResp;
         }
       } catch (err) {
         this.apiVersion = initialVersion;
