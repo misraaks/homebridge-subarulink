@@ -2,23 +2,87 @@ name: Publish to npm
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
     paths:
       - 'package.json'
-  release:
-    types: [published]
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  check:
+    name: Check Version & Release Channel
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      should_publish: ${{ steps.check.outputs.should_publish }}
+      tag: ${{ steps.check.outputs.tag }}
+      dist_tag: ${{ steps.check.outputs.dist_tag }}
+      is_prerelease: ${{ steps.check.outputs.is_prerelease }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Check if package.json version needs publishing
+        id: check
+        run: |
+          set -euo pipefail
+          PKG_NAME=$(node -p "require('./package.json').name")
+          PKG_VERSION=$(node -p "require('./package.json').version")
+
+          if [[ ! "$PKG_VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+            echo "::error::Invalid package.json version '${PKG_VERSION}'. Expected X.Y.Z or X.Y.Z-(alpha|beta|rc).N"
+            exit 1
+          fi
+
+          TAG="v${PKG_VERSION}"
+          PRERELEASE_CHANNEL="${BASH_REMATCH[3]:-}"
+          if [ -n "$PRERELEASE_CHANNEL" ]; then
+            DIST_TAG="$PRERELEASE_CHANNEL"
+            IS_PRERELEASE="true"
+          else
+            DIST_TAG="latest"
+            IS_PRERELEASE="false"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "dist_tag=${DIST_TAG}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+          HTTP_STATUS=$(node -e '
+            const pkg = process.argv[1];
+            const ver = process.argv[2];
+            const encodedPkg = encodeURIComponent(pkg).replace(/^%40/, "@");
+            const url = `https://registry.npmjs.org/${encodedPkg}/${encodeURIComponent(ver)}`;
+            fetch(url, { headers: { accept: "application/json" } })
+              .then((res) => { process.stdout.write(String(res.status)); })
+              .catch((err) => { console.error(err); process.exit(1); });
+          ' "$PKG_NAME" "$PKG_VERSION")
+
+          if [ "$HTTP_STATUS" = "200" ]; then
+            echo "${PKG_NAME}@${PKG_VERSION} is already published on npm; skipping publish."
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+          elif [ "$HTTP_STATUS" = "404" ]; then
+            echo "New version detected (${PKG_NAME}@${PKG_VERSION} -> npm tag '${DIST_TAG}', prerelease=${IS_PRERELEASE}); awaiting npm-publish approval."
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Unexpected HTTP ${HTTP_STATUS} querying npm registry for ${PKG_NAME}@${PKG_VERSION}"
+            exit 1
+          fi
+
   publish:
     name: Release & Publish to npm (OIDC Provenance)
+    needs: check
+    if: needs.check.outputs.should_publish == 'true'
+    environment: npm-publish
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -27,58 +91,34 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
-      - name: Check if package.json version is already published
-        id: check
-        run: |
-          set -euo pipefail
-          PKG_NAME=$(node -p "require('./package.json').name")
-          VERSION=$(node -p "require('./package.json').version")
-          TAG="v${VERSION}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-
-          if npm view "${PKG_NAME}@${VERSION}" version >/dev/null 2>&1; then
-            echo "${PKG_NAME}@${VERSION} is already published on npm; skipping."
-            echo "should_publish=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "New version detected (${PKG_NAME}@${VERSION}); proceeding with release and publish."
-            echo "should_publish=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Setup Node.js
-        if: steps.check.outputs.should_publish == 'true'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24.x'
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
 
       - name: Set up pnpm and install dependencies
-        if: steps.check.outputs.should_publish == 'true'
-        uses: pnpm/setup@v3
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3
         with:
           node-version-file: false
           cache: true
           require-lockfile: true
 
       - name: Build TypeScript
-        if: steps.check.outputs.should_publish == 'true'
         run: pnpm run build
 
       - name: Bootstrap Python >=3.14 & subarulink
-        if: steps.check.outputs.should_publish == 'true'
         run: pnpm run bootstrap
 
       - name: Run smoke & integration test suite
-        if: steps.check.outputs.should_publish == 'true'
         run: pnpm test
 
       - name: Verify built package contents
-        if: steps.check.outputs.should_publish == 'true'
         run: |
           node -e '
             const fs = require("node:fs");
@@ -100,21 +140,27 @@ jobs:
           '
 
       - name: Publish to npm with provenance
-        if: steps.check.outputs.should_publish == 'true'
-        run: npm publish --provenance --access public --ignore-scripts
+        env:
+          DIST_TAG: ${{ needs.check.outputs.dist_tag }}
+        run: npm publish --provenance --access public --ignore-scripts --tag "$DIST_TAG"
 
       - name: Create GitHub Release and tag automatically
-        if: steps.check.outputs.should_publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.check.outputs.tag }}
+          TAG: ${{ needs.check.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.check.outputs.is_prerelease }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "GitHub Release $TAG already exists."
           else
+            EXTRA_FLAGS=()
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              EXTRA_FLAGS+=(--prerelease)
+            fi
             gh release create "$TAG" \
               --target "$GITHUB_SHA" \
               --title "$TAG" \
-              --generate-notes
+              --generate-notes \
+              "${EXTRA_FLAGS[@]}"
           fi
