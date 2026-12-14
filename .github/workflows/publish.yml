@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - 'package.json'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,6 +18,7 @@ concurrency:
 jobs:
   check:
     name: Check Version & Release Channel
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -83,7 +85,7 @@ jobs:
   publish:
     name: Release & Publish to npm (OIDC Provenance)
     needs: check
-    if: needs.check.outputs.should_publish == 'true'
+    if: github.ref == 'refs/heads/main' && needs.check.outputs.should_publish == 'true'
     environment: npm-publish
     runs-on: ubuntu-26.04
     timeout-minutes: 15
