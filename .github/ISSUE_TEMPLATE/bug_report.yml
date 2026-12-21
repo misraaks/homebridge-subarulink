@@ -1,7 +1,7 @@
 name: Bug Report
 description: Report a bug, connection error, or unexpected accessory behavior
-title: "[Bug]: "
-labels: ["bug"]
+title: '[Bug]: '
+labels: ['bug']
 body:
   - type: markdown
     attributes:
@@ -20,7 +20,7 @@ body:
     id: plugin-version
     attributes:
       label: Plugin Version
-      placeholder: "e.g. v1.0.0"
+      placeholder: 'e.g. v1.0.0'
     validations:
       required: true
 
@@ -28,7 +28,7 @@ body:
     id: environment
     attributes:
       label: Homebridge, Node.js & OS Environment
-      placeholder: "e.g. Homebridge v1.8.5 / v2.0, Node v22.14.0, Raspberry Pi OS Bookworm (arm64)"
+      placeholder: 'e.g. Homebridge v1.8.5 / v2.0, Node v22.14.0, Raspberry Pi OS Bookworm (arm64)'
     validations:
       required: true
 
@@ -59,7 +59,7 @@ body:
     id: vehicle
     attributes:
       label: Vehicle Year & Model
-      placeholder: "e.g. 2023 Outback Touring XT (or Crosstrek PHEV)"
+      placeholder: 'e.g. 2023 Outback Touring XT (or Crosstrek PHEV)'
     validations:
       required: false
 
@@ -96,4 +96,3 @@ body:
       options:
         - label: I have redacted my MySubaru username, password, PIN, 2FA code, deviceId, and VIN from the config and logs above.
           required: true
-

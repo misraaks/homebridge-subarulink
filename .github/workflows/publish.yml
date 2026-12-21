@@ -33,6 +33,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Check if package.json version needs publishing
         id: check
@@ -98,6 +100,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -112,6 +115,9 @@ jobs:
           node-version-file: false
           cache: true
           require-lockfile: true
+
+      - name: Check formatting with Oxfmt
+        run: pnpm run fmt:check
 
       - name: Typecheck TypeScript
         run: pnpm run typecheck
@@ -140,7 +146,7 @@ jobs:
               if (!files.has(req)) throw new Error(`Missing required file in npm tarball: ${req}`);
             }
             for (const f of files) {
-              if (f.endsWith(".map") || f.endsWith(".py") || f.endsWith(".pyc") || f.startsWith(".runtime/")) {
+              if (f.endsWith(".map") || f.endsWith(".py") || f.endsWith(".pyc") || f.startsWith(".")) {
                 throw new Error(`Unexpected artifact in npm tarball: ${f}`);
               }
             }

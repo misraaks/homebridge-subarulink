@@ -246,8 +246,7 @@ export class Controller {
   public getResStatus(vin: string): boolean {
     const vehicle = this.getVehicle(vin);
     return (
-      vehicle.vehicle_features.includes(api.API_FEATURE_REMOTE_START) &&
-      this.getRemoteStatus(vin)
+      vehicle.vehicle_features.includes(api.API_FEATURE_REMOTE_START) && this.getRemoteStatus(vin)
     );
   }
 
@@ -801,10 +800,7 @@ export class Controller {
     const status = this.parseVehicleStatus(vsResp, vin);
     Object.assign(vehicle.vehicle_status, status);
 
-    if (
-      this.getRemoteStatus(vin) &&
-      this.effectiveApiGen(vin) === api.API_FEATURE_G2_TELEMATICS
-    ) {
+    if (this.getRemoteStatus(vin) && this.effectiveApiGen(vin) === api.API_FEATURE_G2_TELEMATICS) {
       try {
         const condResp = await this.remoteQuery(vin, api.API_CONDITION);
         rawBucket.condition = condResp;
@@ -851,7 +847,10 @@ export class Controller {
 
   private parseLocation(vin: string, result: Record<string, unknown>): void {
     const status = this.getVehicle(vin).vehicle_status;
-    if (result[api.API_LONGITUDE] === sc.BAD_LONGITUDE && result[api.API_LATITUDE] === sc.BAD_LATITUDE) {
+    if (
+      result[api.API_LONGITUDE] === sc.BAD_LONGITUDE &&
+      result[api.API_LATITUDE] === sc.BAD_LATITUDE
+    ) {
       status[sc.LOCATION_VALID] = false;
     } else {
       status[sc.LONGITUDE] = result[api.API_LONGITUDE];
@@ -1124,9 +1123,7 @@ export class Controller {
       : avgFuel;
 
     const dte = data[api.API_DIST_TO_EMPTY];
-    status[sc.DIST_TO_EMPTY] = isBadSensorValue(dte)
-      ? (oldStatus[sc.DIST_TO_EMPTY] ?? null)
-      : dte;
+    status[sc.DIST_TO_EMPTY] = isBadSensorValue(dte) ? (oldStatus[sc.DIST_TO_EMPTY] ?? null) : dte;
 
     status[sc.VEHICLE_STATE] = data[api.API_VEHICLE_STATE] || oldStatus[sc.VEHICLE_STATE] || null;
 
@@ -1144,10 +1141,22 @@ export class Controller {
         }
         return typeof prev === 'number' && Number.isFinite(prev) ? prev : null;
       };
-      status[sc.TIRE_PRESSURE_FL] = round1(data[api.API_TIRE_PRESSURE_FL], oldStatus[sc.TIRE_PRESSURE_FL]);
-      status[sc.TIRE_PRESSURE_FR] = round1(data[api.API_TIRE_PRESSURE_FR], oldStatus[sc.TIRE_PRESSURE_FR]);
-      status[sc.TIRE_PRESSURE_RL] = round1(data[api.API_TIRE_PRESSURE_RL], oldStatus[sc.TIRE_PRESSURE_RL]);
-      status[sc.TIRE_PRESSURE_RR] = round1(data[api.API_TIRE_PRESSURE_RR], oldStatus[sc.TIRE_PRESSURE_RR]);
+      status[sc.TIRE_PRESSURE_FL] = round1(
+        data[api.API_TIRE_PRESSURE_FL],
+        oldStatus[sc.TIRE_PRESSURE_FL],
+      );
+      status[sc.TIRE_PRESSURE_FR] = round1(
+        data[api.API_TIRE_PRESSURE_FR],
+        oldStatus[sc.TIRE_PRESSURE_FR],
+      );
+      status[sc.TIRE_PRESSURE_RL] = round1(
+        data[api.API_TIRE_PRESSURE_RL],
+        oldStatus[sc.TIRE_PRESSURE_RL],
+      );
+      status[sc.TIRE_PRESSURE_RR] = round1(
+        data[api.API_TIRE_PRESSURE_RR],
+        oldStatus[sc.TIRE_PRESSURE_RR],
+      );
     }
 
     status[sc.LOCATION_VALID] = false;

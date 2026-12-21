@@ -33,7 +33,15 @@ jobs:
           (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
            steps.metadata.outputs.update-type == 'version-update:semver-minor')
         env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh pr merge --auto --squash "$PR_URL"
+        run: |
+          set -euo pipefail
+          CHANGED_FILES=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')
+          if echo "${CHANGED_FILES}" | grep -Eq '^\.github/workflows/'; then
+            echo "Skipping PR touching .github/workflows/ (GITHUB_TOKEN lacks workflows scope)."
+            exit 0
+          fi
+          gh pr merge --auto --squash "$PR_URL"

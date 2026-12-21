@@ -6,13 +6,7 @@
   "headerDisplay": "Connect your MySubaru (STARLINK) vehicles to Apple Home. Enter your account details below to get started. First-time setup requires a one-time 2FA verification under Two-Factor Authentication & Device Identity.",
   "schema": {
     "type": "object",
-    "required": [
-      "name",
-      "username",
-      "password",
-      "pin",
-      "country"
-    ],
+    "required": ["name", "username", "password", "pin", "country"],
     "properties": {
       "name": {
         "title": "Platform Name",
@@ -181,23 +175,12 @@
     {
       "type": "fieldset",
       "title": "MySubaru Account",
-      "items": [
-        "name",
-        "username",
-        "password",
-        "pin",
-        "country",
-        "vin"
-      ]
+      "items": ["name", "username", "password", "pin", "country", "vin"]
     },
     {
       "type": "fieldset",
       "title": "Remote Start & Climate Presets",
-      "items": [
-        "defaultPreset",
-        "additionalPresets",
-        "engineRunDurationMinutes"
-      ]
+      "items": ["defaultPreset", "additionalPresets", "engineRunDurationMinutes"]
     },
     {
       "type": "fieldset",
@@ -216,22 +199,14 @@
     {
       "type": "fieldset",
       "title": "Polling & 12V Battery Protection",
-      "items": [
-        "fetchIntervalMinutes",
-        "updateIntervalMinutes"
-      ]
+      "items": ["fetchIntervalMinutes", "updateIntervalMinutes"]
     },
     {
       "type": "fieldset",
       "title": "Two-Factor Authentication & Device Identity",
       "expandable": true,
       "expanded": false,
-      "items": [
-        "twoFactorContactMethod",
-        "twoFactorCode",
-        "deviceId",
-        "deviceName"
-      ]
+      "items": ["twoFactorContactMethod", "twoFactorCode", "deviceId", "deviceName"]
     }
   ]
 }

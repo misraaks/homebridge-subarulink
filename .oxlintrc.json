@@ -1,17 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "ignorePatterns": [
-    "dist/**",
-    "node_modules/**"
-  ],
-  "plugins": [
-    "eslint",
-    "typescript",
-    "unicorn",
-    "node",
-    "import",
-    "oxc"
-  ],
+  "ignorePatterns": ["dist/**", "node_modules/**"],
+  "plugins": ["eslint", "typescript", "unicorn", "node", "import", "oxc"],
   "categories": {
     "correctness": "error"
   },
@@ -69,10 +59,7 @@
       }
     ],
     "no-console": "error",
-    "eqeqeq": [
-      "error",
-      "always"
-    ],
+    "eqeqeq": ["error", "always"],
     "no-eval": "error",
     "no-new-func": "error",
     "node/no-process-env": "error",
@@ -85,9 +72,7 @@
   },
   "overrides": [
     {
-      "files": [
-        "src/**/*.ts"
-      ],
+      "files": ["src/**/*.ts"],
       "rules": {
         "typescript/no-unsafe-assignment": "error",
         "typescript/no-unsafe-member-access": "error",
@@ -116,18 +101,13 @@
       }
     },
     {
-      "files": [
-        "scripts/**/*.mjs"
-      ],
+      "files": ["scripts/**/*.mjs"],
       "rules": {
         "no-console": "off"
       }
     },
     {
-      "files": [
-        "scripts/smoke-test.mjs",
-        "scripts/test-2fa-live.mjs"
-      ],
+      "files": ["scripts/smoke-test.mjs", "scripts/test-2fa-live.mjs"],
       "rules": {
         "node/no-process-env": "off",
         "import/no-dynamic-require": "off"

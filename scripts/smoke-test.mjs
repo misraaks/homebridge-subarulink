@@ -41,26 +41,27 @@ const {
   parseSubaruTimestamp,
   sc,
 } = require(path.join(PLUGIN_ROOT, 'dist', 'subarulink', 'index.js'));
-const {
-  SubaruClient,
-  computeConsumed2faCodeHash,
-  defaultApiHost,
-  resolveContactMethod,
-} = require(path.join(PLUGIN_ROOT, 'dist', 'subaruClient.js'));
+const { SubaruClient, computeConsumed2faCodeHash, defaultApiHost, resolveContactMethod } = require(
+  path.join(PLUGIN_ROOT, 'dist', 'subaruClient.js'),
+);
 const { SubaruLinkPlatform } = require(path.join(PLUGIN_ROOT, 'dist', 'platform.js'));
 const { SubaruVehicleAccessory } = require(path.join(PLUGIN_ROOT, 'dist', 'platformAccessory.js'));
 const { CommandQueue } = require(path.join(PLUGIN_ROOT, 'dist', 'commandQueue.js'));
 const { IntentRunner } = require(path.join(PLUGIN_ROOT, 'dist', 'intentRunner.js'));
-const { formatLogError, maskIdentifier, redactVins } = require(path.join(PLUGIN_ROOT, 'dist', 'settings.js'));
+const { formatLogError, maskIdentifier, redactVins } = require(
+  path.join(PLUGIN_ROOT, 'dist', 'settings.js'),
+);
 const pluginEntry = require(path.join(PLUGIN_ROOT, 'dist', 'index.js'));
 const hbDistDir = path.dirname(require.resolve('homebridge'));
 const { HomebridgeAPI } = require(path.join(hbDistDir, 'api.js'));
 
 function createSilentLogger() {
   const logs = [];
-  const push = (level) => (...args) => {
-    logs.push({ level, msg: args.map(String).join(' ') });
-  };
+  const push =
+    (level) =>
+    (...args) => {
+      logs.push({ level, msg: args.map(String).join(' ') });
+    };
   return Object.assign(push('info'), {
     info: push('info'),
     warn: push('warn'),
@@ -102,7 +103,9 @@ const instantSleep = async (_ms, signal) => {
 // 1. CookieJar Unit Tests
 // ============================================================================
 async function testCookieJar() {
-  console.log('1. Testing RFC-6265 CookieJar (host-only, domain, path boundaries, expiry, atomic import)...');
+  console.log(
+    '1. Testing RFC-6265 CookieJar (host-only, domain, path boundaries, expiry, atomic import)...',
+  );
 
   const jar = new CookieJar();
   const loginUrl = new URL('https://mobileapi.prod.subarucs.com/g2v33/login.json');
@@ -128,7 +131,10 @@ async function testCookieJar() {
     new URL('https://mobileapi.prod.subarucs.com/g2v33/twoStepAuthVerify.json'),
     now,
   );
-  assert.ok(verifyHeader.startsWith('SCOPED=path_val; '), `Expected longest path first, got: ${verifyHeader}`);
+  assert.ok(
+    verifyHeader.startsWith('SCOPED=path_val; '),
+    `Expected longest path first, got: ${verifyHeader}`,
+  );
   assert.ok(verifyHeader.includes('JSESSIONID=0000abc:node1=xyz'));
   assert.ok(verifyHeader.includes('SUBARU_WAF=waf_token_99'));
 
@@ -145,7 +151,10 @@ async function testCookieJar() {
     now,
   );
   assert.ok(!subHeader.includes('JSESSIONID'), 'Host-only JSESSIONID must not leak to subdomain');
-  assert.ok(subHeader.includes('SUBARU_WAF=waf_token_99'), 'Domain-scoped cookie must match subdomain');
+  assert.ok(
+    subHeader.includes('SUBARU_WAF=waf_token_99'),
+    'Domain-scoped cookie must match subdomain',
+  );
 
   // Secure cookies must not be sent over plain HTTP
   const httpHeader = jar.getCookieHeader(
@@ -165,12 +174,18 @@ async function testCookieJar() {
   jar2.importCookies(exported, 'mobileapi.prod.subarucs.com', now / 1000, now);
   assert.ok(
     jar2
-      .getCookieHeader(new URL('https://mobileapi.prod.subarucs.com/g2v33/twoStepAuthVerify.json'), now)
+      .getCookieHeader(
+        new URL('https://mobileapi.prod.subarucs.com/g2v33/twoStepAuthVerify.json'),
+        now,
+      )
       .includes('JSESSIONID=0000abc:node1=xyz'),
   );
   assert.ok(
     !jar2
-      .getCookieHeader(new URL('https://sub.mobileapi.prod.subarucs.com/g2v33/twoStepAuthVerify.json'), now)
+      .getCookieHeader(
+        new URL('https://sub.mobileapi.prod.subarucs.com/g2v33/twoStepAuthVerify.json'),
+        now,
+      )
       .includes('JSESSIONID'),
   );
 
@@ -224,11 +239,17 @@ async function testCookieJar() {
   );
   assert.ok(
     jarCan
-      .getCookieHeader(new URL('https://mobileapi.ca.prod.subarucs.com/g2v33/twoStepAuthVerify.json'), now)
+      .getCookieHeader(
+        new URL('https://mobileapi.ca.prod.subarucs.com/g2v33/twoStepAuthVerify.json'),
+        now,
+      )
       .includes('JSESSIONID=CAN_TOKEN'),
   );
   assert.equal(
-    jarCan.getCookieHeader(new URL('https://mobileapi.prod.subarucs.com/g2v33/twoStepAuthVerify.json'), now),
+    jarCan.getCookieHeader(
+      new URL('https://mobileapi.prod.subarucs.com/g2v33/twoStepAuthVerify.json'),
+      now,
+    ),
     '',
   );
 
@@ -237,7 +258,13 @@ async function testCookieJar() {
   assert.throws(() => {
     jarBad.importCookies(
       [
-        { name: 'JSESSIONID', value: 'GOOD', domain: 'mobileapi.prod.subarucs.com', host_only: true, path: '/' },
+        {
+          name: 'JSESSIONID',
+          value: 'GOOD',
+          domain: 'mobileapi.prod.subarucs.com',
+          host_only: true,
+          path: '/',
+        },
         { name: 'BAD', value: 'X', domain: 'bad host/evil', host_only: true, path: '/' },
       ],
       'mobileapi.prod.subarucs.com',
@@ -256,11 +283,17 @@ async function testCookieJar() {
   );
   assert.ok(
     jarEmptyDom
-      .getCookieHeader(new URL('https://mobileapi.prod.subarucs.com/g2v33/validateSession.json'), now)
+      .getCookieHeader(
+        new URL('https://mobileapi.prod.subarucs.com/g2v33/validateSession.json'),
+        now,
+      )
       .includes('JSESSIONID=EMPTY_DOM'),
   );
   assert.equal(
-    jarEmptyDom.getCookieHeader(new URL('https://sub.mobileapi.prod.subarucs.com/g2v33/validateSession.json'), now),
+    jarEmptyDom.getCookieHeader(
+      new URL('https://sub.mobileapi.prod.subarucs.com/g2v33/validateSession.json'),
+      now,
+    ),
     '',
   );
 
@@ -282,7 +315,10 @@ async function testConnectionAndController() {
     parseSubaruTimestamp('2026-10-29T12:34+0000')?.toISOString(),
     '2026-10-29T12:34:00.000Z',
   );
-  assert.equal(parseSubaruTimestamp('2026-10-29T12:34:56Z')?.toISOString(), '2026-10-29T12:34:56.000Z');
+  assert.equal(
+    parseSubaruTimestamp('2026-10-29T12:34:56Z')?.toISOString(),
+    '2026-10-29T12:34:56.000Z',
+  );
   assert.equal(parseSubaruTimestamp(null), null);
   assert.equal(parseSubaruTimestamp('not-a-date'), null);
 
@@ -417,7 +453,10 @@ async function testConnectionAndController() {
     if (url.pathname === '/g2v34/service/g2/lock/execute.json') {
       if (serviceAlreadyStartedOnce) {
         serviceAlreadyStartedOnce = false;
-        return makeResponse({ success: false, errorCode: apiConst.API_ERROR_SERVICE_ALREADY_STARTED });
+        return makeResponse({
+          success: false,
+          errorCode: apiConst.API_ERROR_SERVICE_ALREADY_STARTED,
+        });
       }
       return makeResponse({ success: true, data: { serviceRequestId: 'REQ-100' } });
     }
@@ -427,7 +466,10 @@ async function testConnectionAndController() {
       if (pollAttempt === 1) {
         return makeResponse({ success: true, data: { remoteServiceState: 'started' } });
       }
-      return makeResponse({ success: true, data: { remoteServiceState: 'finished', success: true } });
+      return makeResponse({
+        success: true,
+        data: { remoteServiceState: 'finished', success: true },
+      });
     }
 
     if (url.pathname === '/g2v34/service/g2/hornLights/execute.json') {
@@ -472,8 +514,14 @@ async function testConnectionAndController() {
   const fetchPaths = requests.slice(reqCountBefore).map((r) => r.pathname);
   assert.ok(fetchPaths.includes('/g2v34/vehicleStatus.json'));
   assert.ok(fetchPaths.includes('/g2v34/service/g2/condition/execute.json'));
-  assert.ok(!fetchPaths.some((p) => p.includes('locate')), 'Soft fetch must skip unused locate endpoint');
-  assert.ok(!fetchPaths.some((p) => p.includes('vehicleHealth')), 'Soft fetch must skip unused vehicleHealth');
+  assert.ok(
+    !fetchPaths.some((p) => p.includes('locate')),
+    'Soft fetch must skip unused locate endpoint',
+  );
+  assert.ok(
+    !fetchPaths.some((p) => p.includes('vehicleHealth')),
+    'Soft fetch must skip unused vehicleHealth',
+  );
 
   // Verify RHSF/RVFS seat sanitization
   const coolPreset = await ctrl.getClimatePresetByName('JF2BTANC0R0000001', 'Full Cool');
@@ -490,8 +538,10 @@ async function testConnectionAndController() {
   const reqCountBg = requests.length;
   await ctrl.fetch('JF2BTANC0R0000001', false);
   const bgPaths = requests.slice(reqCountBg).map((r) => r.pathname);
-  assert.ok(!bgPaths.some((p) => p.includes('Preset') || p.includes('remoteEngineStartSettings')),
-    'Routine background poll must reuse cached climate presets');
+  assert.ok(
+    !bgPaths.some((p) => p.includes('Preset') || p.includes('remoteEngineStartSettings')),
+    'Routine background poll must reuse cached climate presets',
+  );
 
   // Verify lock() uses JSON body, retries ServiceAlreadyStarted once, and polls started -> finished
   serviceAlreadyStartedOnce = true;
@@ -512,7 +562,12 @@ async function testConnectionAndController() {
   const twoFaReqs = [];
   const twoFaFetch = async (urlStr, init = {}) => {
     const u = new URL(urlStr);
-    twoFaReqs.push({ method: init.method, pathname: u.pathname, search: u.search, body: init.body });
+    twoFaReqs.push({
+      method: init.method,
+      pathname: u.pathname,
+      search: u.search,
+      body: init.body,
+    });
     if (u.pathname.endsWith('/twoStepAuthVerify.json')) {
       return makeResponse({ success: true });
     }
@@ -533,7 +588,10 @@ async function testConnectionAndController() {
   const verifyReq = twoFaReqs[0];
   assert.equal(verifyReq.method, 'POST');
   assert.equal(verifyReq.body, undefined, '2FA verify POST must send empty body');
-  assert.ok(verifyReq.search.includes('verificationCode=654321'), '2FA verify must send query params');
+  assert.ok(
+    verifyReq.search.includes('verificationCode=654321'),
+    '2FA verify must send query params',
+  );
   assert.ok(verifyReq.search.includes('rememberDevice=on'));
 
   // 2d. Verify bounded _remoteCommand retry cap (3 attempts max on persistent SOA_403)
@@ -542,7 +600,10 @@ async function testConnectionAndController() {
     fetchImpl: async (urlStr) => {
       const u = new URL(urlStr);
       if (u.pathname.endsWith('/login.json')) {
-        return makeResponse({ success: true, data: { deviceRegistered: true, vehicles: [{ vin: 'VIN1' }] } });
+        return makeResponse({
+          success: true,
+          data: { deviceRegistered: true, vehicles: [{ vin: 'VIN1' }] },
+        });
       }
       if (u.pathname.endsWith('/selectVehicle.json')) {
         return makeResponse({
@@ -576,7 +637,10 @@ async function testConnectionAndController() {
     fetchImpl: async (urlStr) => {
       const u = new URL(urlStr);
       if (u.pathname.endsWith('/login.json')) {
-        return makeResponse({ success: true, data: { deviceRegistered: true, vehicles: [{ vin: 'VIN1' }] } });
+        return makeResponse({
+          success: true,
+          data: { deviceRegistered: true, vehicles: [{ vin: 'VIN1' }] },
+        });
       }
       if (u.pathname.endsWith('/selectVehicle.json')) {
         return makeResponse({
@@ -651,7 +715,10 @@ async function testConnectionAndController() {
   });
   const pendingConnect = abortConn.connect();
   ac.abort();
-  await assert.rejects(() => pendingConnect, (err) => err.name === 'AbortError');
+  await assert.rejects(
+    () => pendingConnect,
+    (err) => err.name === 'AbortError',
+  );
 
   // 2g. Account credential lockout latch & G1 PIN lockout (SXM40017)
   let badAuthCalls = 0;
@@ -663,13 +730,20 @@ async function testConnectionAndController() {
   });
   await assert.rejects(() => authLockConn.connect(), InvalidCredentials);
   await assert.rejects(() => authLockConn.connect(), InvalidCredentials);
-  assert.equal(badAuthCalls, 1, 'authLockout must prevent repeat login attempts after InvalidCredentials');
+  assert.equal(
+    badAuthCalls,
+    1,
+    'authLockout must prevent repeat login attempts after InvalidCredentials',
+  );
 
   const g1LockCtrl = new Controller('u@e.com', 'p', 12345, '9999', 'dev', {
     fetchImpl: async (urlStr) => {
       const u = new URL(urlStr);
       if (u.pathname.endsWith('/login.json')) {
-        return makeResponse({ success: true, data: { deviceRegistered: true, vehicles: [{ vin: 'G1VIN' }] } });
+        return makeResponse({
+          success: true,
+          data: { deviceRegistered: true, vehicles: [{ vin: 'G1VIN' }] },
+        });
       }
       if (u.pathname.endsWith('/selectVehicle.json')) {
         return makeResponse({
@@ -697,13 +771,23 @@ async function testConnectionAndController() {
 
   // 2h. bumpApiVersion restores apiVersion on failed 404s
   const bumpFailConn = new Connection('u@e.com', 'p', 12345, 'dev', 'USA', {
-    fetchImpl: async () => makeResponse('<!DOCTYPE html><html><body><h1>Not Found 404</h1></body></html>', { status: 404 }),
+    fetchImpl: async () =>
+      makeResponse('<!DOCTYPE html><html><body><h1>Not Found 404</h1></body></html>', {
+        status: 404,
+      }),
   });
   await assert.rejects(
     () => bumpFailConn.connect(),
-    (err) => err instanceof SubaruException && !err.message.includes('<!DOCTYPE') && err.message.includes('Not Found 404'),
+    (err) =>
+      err instanceof SubaruException &&
+      !err.message.includes('<!DOCTYPE') &&
+      err.message.includes('Not Found 404'),
   );
-  assert.equal(bumpFailConn.currentApiVersion, '/g2v33', 'apiVersion must restore when all 404 retries fail');
+  assert.equal(
+    bumpFailConn.currentApiVersion,
+    '/g2v33',
+    'apiVersion must restore when all 404 retries fail',
+  );
 
   // 2i. validateSession empty-jar skip, 401 recovery, baseHeaders on 2FA/validateSession, body timeout, redirect safety
   const vsHeaders = [];
@@ -736,7 +820,10 @@ async function testConnectionAndController() {
   });
   // Empty jar: must skip /validateSession.json and go straight to /login.json
   await vsConn.validateSession('VIN1');
-  assert.equal(vsHeaders.some((r) => r.pathname.endsWith('/validateSession.json')), false);
+  assert.equal(
+    vsHeaders.some((r) => r.pathname.endsWith('/validateSession.json')),
+    false,
+  );
   // Populated jar + 401 on validateSession -> resets and re-authenticates
   await vsConn.validateSession('VIN1');
   assert.ok(vsHeaders.some((r) => r.pathname.endsWith('/validateSession.json')));
@@ -760,16 +847,24 @@ async function testConnectionAndController() {
       arrayBuffer: async () => new ArrayBuffer(0),
     }),
   });
-  await assert.rejects(() => bodyTimeoutConn.connect(), (err) => err instanceof SubaruException && err.message.includes('timed out'));
+  await assert.rejects(
+    () => bodyTimeoutConn.connect(),
+    (err) => err instanceof SubaruException && err.message.includes('timed out'),
+  );
 
   // Reject HTTP downgrade and cross-host 307 POST redirect
   const downgradeConn = new Connection('u@e.com', 'p', 12345, 'dev', 'USA', {
-    fetchImpl: async () => makeResponse('', { status: 302, headers: { location: 'http://mobileapi.prod.subarucs.com/login' } }),
+    fetchImpl: async () =>
+      makeResponse('', {
+        status: 302,
+        headers: { location: 'http://mobileapi.prod.subarucs.com/login' },
+      }),
   });
   await assert.rejects(() => downgradeConn.connect(), /insecure HTTP redirect/);
 
   const crossHost307Conn = new Connection('u@e.com', 'p', 12345, 'dev', 'USA', {
-    fetchImpl: async () => makeResponse('', { status: 307, headers: { location: 'https://evil.example.com/steal' } }),
+    fetchImpl: async () =>
+      makeResponse('', { status: 307, headers: { location: 'https://evil.example.com/steal' } }),
   });
   await assert.rejects(() => crossHost307Conn.connect(), /cross-host POST redirect/);
 
@@ -785,7 +880,10 @@ async function testConnectionAndController() {
       const u = new URL(urlStr);
       if (u.pathname.endsWith('/login.json')) {
         return makeResponse(
-          { success: true, data: { deviceRegistered: true, vehicles: [{ vin: 'VIN_A' }, { vin: 'VIN_B' }] } },
+          {
+            success: true,
+            data: { deviceRegistered: true, vehicles: [{ vin: 'VIN_A' }, { vin: 'VIN_B' }] },
+          },
           { headers: { 'set-cookie': 'JSESSIONID=MV_TOK; Path=/; Secure' } },
         );
       }
@@ -820,7 +918,13 @@ async function testConnectionAndController() {
           invalidTokOnce = false;
           return makeResponse({ success: false, errorCode: apiConst.API_ERROR_INVALID_TOKEN });
         }
-        return makeResponse({ success: true, data: { serviceRequestId: 'COND', result: { doorFrontLeftPosition: activeSelectedVin === 'VIN_A' ? 'CLOSED' : 'OPEN' } } });
+        return makeResponse({
+          success: true,
+          data: {
+            serviceRequestId: 'COND',
+            result: { doorFrontLeftPosition: activeSelectedVin === 'VIN_A' ? 'CLOSED' : 'OPEN' },
+          },
+        });
       }
       if (u.pathname.endsWith('/climatePresetSettings/fetch.json')) {
         if (presetFailMode) {
@@ -839,12 +943,22 @@ async function testConnectionAndController() {
         updateExecCount++;
         return makeResponse({ success: true, data: { serviceRequestId: 'REQ-UPD' } });
       }
-      if (u.pathname.endsWith('/remoteService/status.json') || u.pathname.endsWith('/vehicleStatus/locationStatus.json')) {
+      if (
+        u.pathname.endsWith('/remoteService/status.json') ||
+        u.pathname.endsWith('/vehicleStatus/locationStatus.json')
+      ) {
         if (poll502Once) {
           poll502Once = false;
           return makeResponse('<h1>502 Bad Gateway</h1>', { status: 502 });
         }
-        return makeResponse({ success: true, data: { remoteServiceState: 'finished', success: true, result: { longitude: -77.0, latitude: 38.9 } } });
+        return makeResponse({
+          success: true,
+          data: {
+            remoteServiceState: 'finished',
+            success: true,
+            result: { longitude: -77.0, latitude: 38.9 },
+          },
+        });
       }
       return makeResponse({ success: true });
     },
@@ -854,9 +968,21 @@ async function testConnectionAndController() {
   // Concurrent fetch(VIN_A) & lock(VIN_B): sessionLock keeps VIN_A telemetry intact, mid-poll 502 does not re-POST lock
   await Promise.all([mvCtrl.fetch('VIN_A', true), mvCtrl.lock('VIN_B')]);
   const infoA = await mvCtrl.getData('VIN_A');
-  assert.equal(infoA.vehicle_status[sc.ODOMETER], null, 'Empty odometer string must map to BAD_ODOMETER (null), not 0, and must not receive VIN_B 222');
-  assert.equal(infoA.vehicle_status[sc.DOOR_FRONT_LEFT_POSITION], 'CLOSED', 'VIN_A door state must not be corrupted by VIN_B');
-  assert.equal(lockExecCount, 1, 'Mid-poll 502 must continue polling same reqId without re-POSTing execute.json');
+  assert.equal(
+    infoA.vehicle_status[sc.ODOMETER],
+    null,
+    'Empty odometer string must map to BAD_ODOMETER (null), not 0, and must not receive VIN_B 222',
+  );
+  assert.equal(
+    infoA.vehicle_status[sc.DOOR_FRONT_LEFT_POSITION],
+    'CLOSED',
+    'VIN_A door state must not be corrupted by VIN_B',
+  );
+  assert.equal(
+    lockExecCount,
+    1,
+    'Mid-poll 502 must continue polling same reqId without re-POSTing execute.json',
+  );
 
   poll502Once = true;
   await mvCtrl.update('VIN_A', true);
@@ -864,7 +990,11 @@ async function testConnectionAndController() {
 
   presetFailMode = true;
   await mvCtrl.fetch('VIN_A', true);
-  assert.deepEqual(await mvCtrl.listClimatePresetNames('VIN_A'), ['Full Heat'], 'Failed climate preset fetch must preserve cached presets');
+  assert.deepEqual(
+    await mvCtrl.listClimatePresetNames('VIN_A'),
+    ['Full Heat'],
+    'Failed climate preset fetch must preserve cached presets',
+  );
 
   // 2k. getVehicleStatus retries InvalidToken/401, returns false on persistent fail without advancing last_fetch,
   //     TPMS ignores BAD_TIRE_PRESSURE (32767) & preserves 0 PSI, resetSessionIfEpoch ignores stale epoch.
@@ -919,25 +1049,49 @@ async function testConnectionAndController() {
   });
   await tpmsCtrl.connect();
   const epoch1 = tpmsCtrl.getSessionEpoch();
-  assert.equal(await tpmsCtrl.fetch('TPMS_VIN', true), true, 'getVehicleStatus must retry InvalidToken once');
+  assert.equal(
+    await tpmsCtrl.fetch('TPMS_VIN', true),
+    true,
+    'getVehicleStatus must retry InvalidToken once',
+  );
   assert.equal(vsCalls, 2);
   const tpmsData = await tpmsCtrl.getData('TPMS_VIN');
   assert.equal(tpmsData.vehicle_status[sc.TIRE_PRESSURE_FL], 35.2);
-  assert.equal(tpmsData.vehicle_status[sc.TIRE_PRESSURE_FR], 0, '0 PSI flat tire must not be masked');
-  assert.equal(tpmsData.vehicle_status[sc.TIRE_PRESSURE_RL], null, 'Numeric 32767 BAD_TIRE_PRESSURE must map to null');
-  assert.equal(tpmsData.vehicle_status[sc.TIRE_PRESSURE_RR], null, 'String 32767 BAD_TIRE_PRESSURE must map to null');
+  assert.equal(
+    tpmsData.vehicle_status[sc.TIRE_PRESSURE_FR],
+    0,
+    '0 PSI flat tire must not be masked',
+  );
+  assert.equal(
+    tpmsData.vehicle_status[sc.TIRE_PRESSURE_RL],
+    null,
+    'Numeric 32767 BAD_TIRE_PRESSURE must map to null',
+  );
+  assert.equal(
+    tpmsData.vehicle_status[sc.TIRE_PRESSURE_RR],
+    null,
+    'String 32767 BAD_TIRE_PRESSURE must map to null',
+  );
 
   // Stale epoch reset must NOT clear active session
   const epochAfter = tpmsCtrl.getSessionEpoch();
   await tpmsCtrl.resetSessionIfEpoch(epoch1 - 1);
-  assert.equal(tpmsCtrl.getSessionEpoch(), epochAfter, 'Stale expectedEpoch must not reset newer session');
+  assert.equal(
+    tpmsCtrl.getSessionEpoch(),
+    epochAfter,
+    'Stale expectedEpoch must not reset newer session',
+  );
 
   // Persistent vehicleStatus failure returns false and does not advance last_fetch
   const prevFetchDate = new Date(0);
   tpmsData.last_fetch = prevFetchDate;
   vsFailHard = true;
   assert.equal(await tpmsCtrl.fetch('TPMS_VIN', true), false);
-  assert.equal(tpmsData.last_fetch.getTime(), prevFetchDate.getTime(), 'Failed fetch must not advance last_fetch');
+  assert.equal(
+    tpmsData.last_fetch.getTime(),
+    prevFetchDate.getTime(),
+    'Failed fetch must not advance last_fetch',
+  );
 
   console.log('   ✓ Connection & Controller protocol, redirect, retry, and abort tests passed');
 }
@@ -946,7 +1100,9 @@ async function testConnectionAndController() {
 // 3. SubaruClient Integration Tests (2FA, Persistence, Telemetry, Concurrency)
 // ============================================================================
 async function testSubaruClientIntegration() {
-  console.log('3. Testing SubaruClient 2FA lifecycle, leftover fields, telemetry, concurrency & retry...');
+  console.log(
+    '3. Testing SubaruClient 2FA lifecycle, leftover fields, telemetry, concurrency & retry...',
+  );
 
   // 3a. Contact-method resolution unit tests
   const methods = {
@@ -1097,10 +1253,9 @@ async function testSubaruClientIntegration() {
         if (u.pathname.endsWith('/validateSession.json')) {
           if (state.transient401Once) {
             state.transient401Once = false;
-            return makeResponse(
-              '<!DOCTYPE html><html><body><h1>Oops!</h1></body></html>',
-              { status: 401 },
-            );
+            return makeResponse('<!DOCTYPE html><html><body><h1>Oops!</h1></body></html>', {
+              status: 401,
+            });
           }
           if (state.perm401) {
             return makeResponse(
@@ -1235,7 +1390,9 @@ async function testSubaruClientIntegration() {
       );
       assert.equal(await client.start(), false);
       await client.stop();
-      assert.ok(logger.logs.some((l) => l.level === 'error' && l.msg.includes('not-a-valid-option')));
+      assert.ok(
+        logger.logs.some((l) => l.level === 'error' && l.msg.includes('not-a-valid-option')),
+      );
       assert.ok(!logger.logs.some((l) => l.msg.includes('verification code sent')));
       assert.ok(!logger.logs.some((l) => l.msg.includes('secondaryPhone')));
       assert.equal(fs.existsSync(sessionFilePath), false);
@@ -1290,7 +1447,9 @@ async function testSubaruClientIntegration() {
       );
       assert.equal(await c1.start(), false);
       await c1.stop();
-      assert.ok(logger.logs.some((l) => l.level === 'warn' && l.msg.includes('sent via "userName"')));
+      assert.ok(
+        logger.logs.some((l) => l.level === 'warn' && l.msg.includes('sent via "userName"')),
+      );
       assert.ok(fs.existsSync(sessionFilePath));
       assert.equal(fs.statSync(sessionFilePath).mode & 0o777, 0o600);
       const savedSess = JSON.parse(fs.readFileSync(sessionFilePath, 'utf8'));
@@ -1320,7 +1479,9 @@ async function testSubaruClientIntegration() {
         0,
         'Duplicate-restart guard must suppress second code request for same method',
       );
-      assert.ok(logger.logs.some((l) => l.level === 'warn' && l.msg.includes('recently requested')));
+      assert.ok(
+        logger.logs.some((l) => l.level === 'warn' && l.msg.includes('recently requested')),
+      );
 
       // Step 3: Non-6-digit typo ("12345") -> 0 submit_2fa, 0 login, session preserved
       logger.logs.length = 0;
@@ -1417,7 +1578,11 @@ async function testSubaruClientIntegration() {
           twoFactorCode: '654321',
         },
         tmpDir,
-        { fetchImpl: bLeftover.fetchImpl, sleepImpl: instantSleep, nowMs: () => fixedNow() + 200_000 },
+        {
+          fetchImpl: bLeftover.fetchImpl,
+          sleepImpl: instantSleep,
+          nowMs: () => fixedNow() + 200_000,
+        },
       );
       assert.equal(await cLeftover.start(), true);
       await cLeftover.stop();
@@ -1446,7 +1611,11 @@ async function testSubaruClientIntegration() {
           twoFactorCode: '654321',
         },
         tmpDir,
-        { fetchImpl: bRevoked.fetchImpl, sleepImpl: instantSleep, nowMs: () => fixedNow() + 300_000 },
+        {
+          fetchImpl: bRevoked.fetchImpl,
+          sleepImpl: instantSleep,
+          nowMs: () => fixedNow() + 300_000,
+        },
       );
       assert.equal(await cRevoked.start(), false);
       await cRevoked.stop();
@@ -1477,7 +1646,11 @@ async function testSubaruClientIntegration() {
           twoFactorCode: '654321',
         },
         tmpDir,
-        { fetchImpl: bRevoked2.fetchImpl, sleepImpl: instantSleep, nowMs: () => fixedNow() + 330_000 },
+        {
+          fetchImpl: bRevoked2.fetchImpl,
+          sleepImpl: instantSleep,
+          nowMs: () => fixedNow() + 330_000,
+        },
       );
       assert.equal(await cRevoked2.start(), false);
       await cRevoked2.stop();
@@ -1567,7 +1740,10 @@ async function testSubaruClientIntegration() {
           fetchImpl: async (urlStr) => {
             const u = new URL(urlStr);
             if (u.pathname.endsWith('/login.json')) {
-              return makeResponse({ success: true, data: { deviceRegistered: false, vehicles: [] } });
+              return makeResponse({
+                success: true,
+                data: { deviceRegistered: false, vehicles: [] },
+              });
             }
             if (u.pathname.endsWith('/twoStepAuthVerify.json')) {
               propVerifyCount++;
@@ -1579,9 +1755,16 @@ async function testSubaruClientIntegration() {
         },
       );
       assert.equal(await propClient.start(), false);
-      assert.equal(propVerifyCount, 1, 'OTP accepted before propagation timeout must not be re-submitted');
+      assert.equal(
+        propVerifyCount,
+        1,
+        'OTP accepted before propagation timeout must not be re-submitted',
+      );
       const savedCfg = JSON.parse(fs.readFileSync(stateFilePath, 'utf8'));
-      assert.equal(savedCfg.consumed_2fa_code_hash, computeConsumed2faCodeHash(1730009999, '654321'));
+      assert.equal(
+        savedCfg.consumed_2fa_code_hash,
+        computeConsumed2faCodeHash(1730009999, '654321'),
+      );
       await propClient.stop();
 
       // Pre-connect 2FA InvalidCredentials during propagation poll must not double login attempts
@@ -1617,10 +1800,14 @@ async function testSubaruClientIntegration() {
         {
           fetchImpl: async (urlStr) => {
             const u = new URL(urlStr);
-            if (u.pathname.endsWith('/twoStepAuthVerify.json')) return makeResponse({ success: true });
+            if (u.pathname.endsWith('/twoStepAuthVerify.json'))
+              return makeResponse({ success: true });
             if (u.pathname.endsWith('/login.json')) {
               badPwdLoginCount++;
-              return makeResponse({ success: false, errorCode: apiConst.API_ERROR_INVALID_CREDENTIALS });
+              return makeResponse({
+                success: false,
+                errorCode: apiConst.API_ERROR_INVALID_CREDENTIALS,
+              });
             }
             return makeResponse({ success: true });
           },
@@ -1630,7 +1817,11 @@ async function testSubaruClientIntegration() {
       const badPwdRes = await cBadPwd.startDetailed();
       assert.equal(badPwdRes.ready, false);
       assert.equal(badPwdRes.retryable, false);
-      assert.equal(badPwdLoginCount, 1, 'InvalidCredentials during pre-connect 2FA must not fall through to second login');
+      assert.equal(
+        badPwdLoginCount,
+        1,
+        'InvalidCredentials during pre-connect 2FA must not fall through to second login',
+      );
       await cBadPwd.stop();
     }
 
@@ -1715,7 +1906,9 @@ async function testSubaruClientIntegration() {
 
       // Case-insensitive remote_start preset & unlock door mode
       assert.equal(
-        await client.executeCommand('JF2BTANC0R0000001', 'remote_start', { preset: 'winter defrost' }),
+        await client.executeCommand('JF2BTANC0R0000001', 'remote_start', {
+          preset: 'winter defrost',
+        }),
         true,
       );
       assert.equal(
@@ -1746,7 +1939,10 @@ async function testSubaruClientIntegration() {
           fetchImpl: async (urlStr) => {
             const u = new URL(urlStr);
             if (u.pathname.endsWith('/login.json')) {
-              return makeResponse({ success: true, data: { deviceRegistered: true, vehicles: [{ vin: 'JF2BTANC0R0000001' }] } });
+              return makeResponse({
+                success: true,
+                data: { deviceRegistered: true, vehicles: [{ vin: 'JF2BTANC0R0000001' }] },
+              });
             }
             if (u.pathname.endsWith('/selectVehicle.json')) {
               return makeResponse({
@@ -1762,7 +1958,8 @@ async function testSubaruClientIntegration() {
                 },
               });
             }
-            if (u.pathname.endsWith('/validateSession.json')) return makeResponse({ success: true });
+            if (u.pathname.endsWith('/validateSession.json'))
+              return makeResponse({ success: true });
             if (u.pathname.endsWith('/vehicleStatus.json')) {
               return makeResponse({
                 success: true,
@@ -1777,7 +1974,10 @@ async function testSubaruClientIntegration() {
             if (u.pathname.endsWith('/condition/execute.json')) {
               sentinelPass++;
               if (sentinelPass === 1) {
-                return makeResponse({ success: true, data: { result: { externalTemp: -64, remainingFuelPercent: 16383 } } });
+                return makeResponse({
+                  success: true,
+                  data: { result: { externalTemp: -64, remainingFuelPercent: 16383 } },
+                });
               }
               return makeResponse({
                 success: true,
@@ -1798,13 +1998,33 @@ async function testSubaruClientIntegration() {
       );
       assert.equal(await sentinelClient.start(), true);
       const sentTel = await sentinelClient.getTelemetry('JF2BTANC0R0000001', { force: true });
-      assert.equal(sentTel.external_temp, 21, '-64 in condition must fall back to vehicleStatus externalTemp');
+      assert.equal(
+        sentTel.external_temp,
+        21,
+        '-64 in condition must fall back to vehicleStatus externalTemp',
+      );
       assert.equal(sentTel.dist_to_empty, null, 'Numeric 16383 sentinel must map to null');
-      assert.equal(sentTel.remaining_fuel_percent, null, 'Numeric 16383 fuel sentinel must map to null');
+      assert.equal(
+        sentTel.remaining_fuel_percent,
+        null,
+        'Numeric 16383 fuel sentinel must map to null',
+      );
       const arrayTel = await sentinelClient.getTelemetry('JF2BTANC0R0000001', { force: true });
-      assert.equal(arrayTel.external_temp, 21, 'Non-scalar [] in condition must fall back to vehicleStatus externalTemp');
-      assert.equal(arrayTel.battery_voltage, null, 'Non-scalar [16383] must be skipped rather than coerced');
-      assert.equal(arrayTel.remaining_fuel_percent, null, 'Non-scalar [16383] fuel must map to null');
+      assert.equal(
+        arrayTel.external_temp,
+        21,
+        'Non-scalar [] in condition must fall back to vehicleStatus externalTemp',
+      );
+      assert.equal(
+        arrayTel.battery_voltage,
+        null,
+        'Non-scalar [16383] must be skipped rather than coerced',
+      );
+      assert.equal(
+        arrayTel.remaining_fuel_percent,
+        null,
+        'Non-scalar [16383] fuel must map to null',
+      );
       await sentinelClient.stop();
 
       // Legacy v1.x .runtime Python directory logs a one-time cleanup hint without deleting it
@@ -1827,7 +2047,10 @@ async function testSubaruClientIntegration() {
             fetchImpl: async (urlStr) => {
               const u = new URL(urlStr);
               if (u.pathname.endsWith('/login.json')) {
-                return makeResponse({ success: true, data: { deviceRegistered: true, vehicles: [{ vin: 'JF2BTANC0R0000001' }] } });
+                return makeResponse({
+                  success: true,
+                  data: { deviceRegistered: true, vehicles: [{ vin: 'JF2BTANC0R0000001' }] },
+                });
               }
               if (u.pathname.endsWith('/selectVehicle.json')) {
                 return makeResponse({
@@ -1851,9 +2074,14 @@ async function testSubaruClientIntegration() {
         assert.equal(await legacyClient.start(), true);
         await legacyClient.initialize();
         const runtimeNotices = legacyLogs.logs.filter(
-          (l) => l.level === 'info' && l.msg.includes(legacyRuntimePath) && l.msg.includes('Python'),
+          (l) =>
+            l.level === 'info' && l.msg.includes(legacyRuntimePath) && l.msg.includes('Python'),
         );
-        assert.equal(runtimeNotices.length, 1, 'Legacy .runtime cleanup notice must be logged once');
+        assert.equal(
+          runtimeNotices.length,
+          1,
+          'Legacy .runtime cleanup notice must be logged once',
+        );
         assert.ok(fs.existsSync(legacyRuntimePath), 'Plugin must never auto-delete .runtime');
         await legacyClient.stop();
       } finally {
@@ -1873,14 +2101,19 @@ async function testSubaruClientIntegration() {
         },
         tmpDir,
         {
-          fetchImpl: async () => new Promise((r) => { resolveSlowLogin = r; }),
+          fetchImpl: async () =>
+            new Promise((r) => {
+              resolveSlowLogin = r;
+            }),
           sleepImpl: instantSleep,
         },
       );
       const initPromise = raceClient.startDetailed();
       await waitFor(() => Boolean(resolveSlowLogin));
       const stopPromise = raceClient.stop();
-      resolveSlowLogin(makeResponse({ success: true, data: { deviceRegistered: true, vehicles: [] } }));
+      resolveSlowLogin(
+        makeResponse({ success: true, data: { deviceRegistered: true, vehicles: [] } }),
+      );
       const raceRes = await initPromise;
       await stopPromise;
       assert.equal(raceRes.ready, false);
@@ -1907,7 +2140,9 @@ async function testSubaruClientIntegration() {
       await client.stop();
     }
 
-    console.log('   ✓ SubaruClient 2FA, leftover fields, revocation, telemetry & retry tests passed');
+    console.log(
+      '   ✓ SubaruClient 2FA, leftover fields, revocation, telemetry & retry tests passed',
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1917,7 +2152,9 @@ async function testSubaruClientIntegration() {
 // 4. Homebridge v2 Cached PlatformAccessory Restart & Log Hygiene Tests
 // ============================================================================
 async function testHomebridgeV2CachedAccessoryRestart() {
-  console.log('4. Testing Homebridge v2 API registration, cached PlatformAccessory restart & log hygiene...');
+  console.log(
+    '4. Testing Homebridge v2 API registration, cached PlatformAccessory restart & log hygiene...',
+  );
   const hapWarnings = [];
   const origWarn = console.warn;
   console.warn = (...args) => {
@@ -1931,7 +2168,11 @@ async function testHomebridgeV2CachedAccessoryRestart() {
   try {
     const api = new HomebridgeAPI();
     const initializer = typeof pluginEntry === 'function' ? pluginEntry : pluginEntry.default;
-    assert.equal(typeof initializer, 'function', 'Plugin entrypoint must export initializer function');
+    assert.equal(
+      typeof initializer,
+      'function',
+      'Plugin entrypoint must export initializer function',
+    );
     initializer(api);
 
     const logger = createSilentLogger();
@@ -2050,7 +2291,9 @@ async function testHomebridgeV2CachedAccessoryRestart() {
     handler2.dispose();
 
     // Boot #3: Migrate cached accessory stateful -> stateless buttons mode (even if switches had stale On=true)
-    accessory.getServiceById(Service.Switch, 'remote-start-primary').updateCharacteristic(Characteristic.On, true);
+    accessory
+      .getServiceById(Service.Switch, 'remote-start-primary')
+      .updateCharacteristic(Characteristic.On, true);
     platform.config.useStatelessButtons = true;
     const handler3 = new SubaruVehicleAccessory(platform, accessory, vehicle);
     accessory._associatedHAPAccessory.validateAccessory(false);
@@ -2058,7 +2301,12 @@ async function testHomebridgeV2CachedAccessoryRestart() {
     assert.ok(accessory.getServiceById(Service.Switch, 'button-lock'));
     assert.ok(accessory.getServiceById(Service.Switch, 'button-unlock'));
     assert.ok(accessory.getServiceById(Service.Switch, 'button-remote-stop'));
-    assert.equal(accessory.getServiceById(Service.Switch, 'remote-start-primary').getCharacteristic(Characteristic.On).value, false);
+    assert.equal(
+      accessory
+        .getServiceById(Service.Switch, 'remote-start-primary')
+        .getCharacteristic(Characteristic.On).value,
+      false,
+    );
     handler3.dispose();
 
     // Boot #4: Migrate cached accessory stateless buttons -> stateful mode (LockMechanism starts SECURED)
@@ -2067,12 +2315,22 @@ async function testHomebridgeV2CachedAccessoryRestart() {
     accessory._associatedHAPAccessory.validateAccessory(false);
     const migratedLock = accessory.getServiceById(Service.LockMechanism, 'lock-doors');
     assert.ok(migratedLock);
-    assert.equal(migratedLock.getCharacteristic(Characteristic.LockCurrentState).value, Characteristic.LockCurrentState.SECURED);
-    assert.equal(migratedLock.getCharacteristic(Characteristic.LockTargetState).value, Characteristic.LockTargetState.SECURED);
+    assert.equal(
+      migratedLock.getCharacteristic(Characteristic.LockCurrentState).value,
+      Characteristic.LockCurrentState.SECURED,
+    );
+    assert.equal(
+      migratedLock.getCharacteristic(Characteristic.LockTargetState).value,
+      Characteristic.LockTargetState.SECURED,
+    );
     assert.equal(accessory.getServiceById(Service.Switch, 'button-lock'), undefined);
     assert.equal(accessory.getServiceById(Service.Switch, 'button-unlock'), undefined);
     assert.equal(accessory.getServiceById(Service.Switch, 'button-remote-stop'), undefined);
-    assert.deepEqual(hapWarnings, [], `Unexpected HAP-NodeJS warnings after mode switch: ${hapWarnings.join('; ')}`);
+    assert.deepEqual(
+      hapWarnings,
+      [],
+      `Unexpected HAP-NodeJS warnings after mode switch: ${hapWarnings.join('; ')}`,
+    );
 
     // Log hygiene: nested HTML sanitization, VIN redaction & device ID masking
     const rawHtmlErr = `SubaruException: HTTP 401: <!DOCTYPE html>\n<html><body><h1>Oops!</h1></body></html>\nRequestInfo(url=URL('https://mobileapi.prod.subarucs.com/g2v33/validateSession.json?vin=JF2BTANC0R0000001'), headers={'Cookie': 'JSESSIONID=SECRET123'})`;
@@ -2152,7 +2410,11 @@ async function testHomebridgeV2CachedAccessoryRestart() {
       new HomebridgeAPI(),
     );
     nonRemotePlat['setupPollingTimers']([{ ...vehicle, has_remote: false }]);
-    assert.equal(nonRemotePlat['wakeTimer'], undefined, 'wakeTimer must not be created for non-remote vehicles');
+    assert.equal(
+      nonRemotePlat['wakeTimer'],
+      undefined,
+      'wakeTimer must not be created for non-remote vehicles',
+    );
     clearInterval(nonRemotePlat['pollTimer']);
     nonRemotePlat.commandQueue.dispose();
 
@@ -2181,10 +2443,14 @@ async function testHomebridgeV2CachedAccessoryRestart() {
         fetchImpl: async (url) => {
           const pathname = new URL(String(url)).pathname;
           if (pathname.endsWith('/validateSession.json')) return makeResponse({ success: true });
-          if (pathname.endsWith('/selectVehicle.json')) return makeResponse({ success: true, data: { vin: 'JF2BTANC0R0000001' } });
+          if (pathname.endsWith('/selectVehicle.json'))
+            return makeResponse({ success: true, data: { vin: 'JF2BTANC0R0000001' } });
           return makeResponse({
             success: true,
-            data: { deviceRegistered: true, vehicles: [{ vin: 'JF2BTANC0R0000001' }, { vin: 'JF2GTAPC0P0000002' }] },
+            data: {
+              deviceRegistered: true,
+              vehicles: [{ vin: 'JF2BTANC0R0000001' }, { vin: 'JF2GTAPC0P0000002' }],
+            },
           });
         },
         logger: hygieneLogs,
@@ -2266,7 +2532,9 @@ async function testHomebridgeV2CachedAccessoryRestart() {
     }
 
     handler4.dispose();
-    console.log('   ✓ Homebridge v2 cached PlatformAccessory restart, mode migration, HAP validation & log hygiene passed');
+    console.log(
+      '   ✓ Homebridge v2 cached PlatformAccessory restart, mode migration, HAP validation & log hygiene passed',
+    );
   } finally {
     console.warn = origWarn;
   }
@@ -2359,7 +2627,10 @@ async function testHomebridgeVerificationSelfCheck() {
       const onData = (d) => {
         const s = d.toString();
         out += s;
-        if (!started && (s.includes('Homebridge is running on port') || s.includes('Setup Payload:'))) {
+        if (
+          !started &&
+          (s.includes('Homebridge is running on port') || s.includes('Setup Payload:'))
+        ) {
           started = true;
           setTimeout(() => {
             sigtermSentAt = Date.now();
@@ -2381,12 +2652,10 @@ async function testHomebridgeVerificationSelfCheck() {
         clearTimeout(failTimer);
         const shutdownMs = sigtermSentAt ? Date.now() - sigtermSentAt : -1;
         // Ignore `.npm` artifacts written by Homebridge core's own `npm root -g` discovery call
-        const homeWrites = fs
-          .readdirSync(fakeHome, { recursive: true })
-          .filter((entry) => {
-            const norm = String(entry).replace(/\\/g, '/');
-            return norm !== '.npm' && !norm.startsWith('.npm/');
-          });
+        const homeWrites = fs.readdirSync(fakeHome, { recursive: true }).filter((entry) => {
+          const norm = String(entry).replace(/\\/g, '/');
+          return norm !== '.npm' && !norm.startsWith('.npm/');
+        });
         const pluginLoaded =
           /Initializing SubaruLink platform/i.test(out) || /^\s*\[SubaruLink\]/m.test(out);
         fs.rmSync(storageDir, { recursive: true, force: true });
@@ -2429,7 +2698,9 @@ async function testHomebridgeVerificationSelfCheck() {
     fs.rmSync(stubDir, { recursive: true, force: true });
   }
 
-  console.log('   ✓ Homebridge Verified Plugin manifest, offline startup & clean SIGTERM checks passed');
+  console.log(
+    '   ✓ Homebridge Verified Plugin manifest, offline startup & clean SIGTERM checks passed',
+  );
 }
 
 // ============================================================================
@@ -2500,7 +2771,9 @@ async function waitFor(predicate, timeoutMs = 2000, stepMs = 5) {
 }
 
 async function testFireAndForgetCommands() {
-  console.log('6. Testing fire-and-forget IntentRunner (stateful rollback/dedupe & opt-in stateless buttons)...');
+  console.log(
+    '6. Testing fire-and-forget IntentRunner (stateful rollback/dedupe & opt-in stateless buttons)...',
+  );
 
   const api = new HomebridgeAPI();
   const { Service, Characteristic } = api.hap;
@@ -2527,7 +2800,11 @@ async function testFireAndForgetCommands() {
     assert.equal(runner.request('first'), 'started');
     await runner.whenIdle();
     await runner.whenIdle();
-    assert.deepEqual(started, ['first', 'second'], 'Re-entrant request in onSuccess must run exactly once');
+    assert.deepEqual(
+      started,
+      ['first', 'second'],
+      'Re-entrant request in onSuccess must run exactly once',
+    );
 
     // Duplicate of in-flight cancels previously queued opposite intent
     let release;
@@ -2536,7 +2813,9 @@ async function testFireAndForgetCommands() {
       execute: (intent) => {
         executed.push(intent);
         if (intent === 'lock') {
-          return new Promise((r) => { release = r; });
+          return new Promise((r) => {
+            release = r;
+          });
         }
         return Promise.resolve();
       },
@@ -2549,7 +2828,11 @@ async function testFireAndForgetCommands() {
     assert.equal(runner2.latest, 'lock');
     release();
     await runner2.whenIdle();
-    assert.deepEqual(executed, ['lock'], 'Duplicate of in-flight must cancel queued opposite intent');
+    assert.deepEqual(
+      executed,
+      ['lock'],
+      'Duplicate of in-flight must cancel queued opposite intent',
+    );
   }
 
   // 6b. Stateful mode: immediate return, dedupe, queued opposite, inactive preset Off guard, failure rollback + resync
@@ -2570,7 +2853,10 @@ async function testFireAndForgetCommands() {
     );
     platform.bridge = deferred.bridge;
 
-    const accessory = new api.platformAccessory(vehicle.name, api.hap.uuid.generate(`ff-stateful-${vehicle.vin}`));
+    const accessory = new api.platformAccessory(
+      vehicle.name,
+      api.hap.uuid.generate(`ff-stateful-${vehicle.vin}`),
+    );
     const handler = new SubaruVehicleAccessory(platform, accessory, vehicle);
     const lockSvc = accessory.getServiceById(Service.LockMechanism, 'lock-doors');
     const lockTarget = lockSvc.getCharacteristic(Characteristic.LockTargetState);
@@ -2590,12 +2876,20 @@ async function testFireAndForgetCommands() {
     if (lightsSvc) await lightsSvc.getCharacteristic(Characteristic.On).setValue(false);
     if (hornSvc) await hornSvc.getCharacteristic(Characteristic.On).setValue(false);
     await flushMicrotasks();
-    assert.equal(deferred.calls.length, 0, 'Lights/horn Off when already Off must not send commands');
+    assert.equal(
+      deferred.calls.length,
+      0,
+      'Lights/horn Off when already Off must not send commands',
+    );
 
     // Inactive preset switch receiving Off must NOT send remote_stop (when off or while another preset runs)
     await resCoolOn.setValue(false);
     await flushMicrotasks();
-    assert.equal(deferred.calls.length, 0, 'Inactive preset Off must not send remote_stop when engine is off');
+    assert.equal(
+      deferred.calls.length,
+      0,
+      'Inactive preset Off must not send remote_stop when engine is off',
+    );
 
     // Rapid repeated unlock writes while in-flight -> single command, immediate return
     await lockTarget.setValue(Characteristic.LockTargetState.UNSECURED);
@@ -2635,7 +2929,9 @@ async function testFireAndForgetCommands() {
     await flushMicrotasks();
     assert.equal(lockTarget.value, Characteristic.LockTargetState.UNSECURED);
     assert.equal(lockCurrent.value, Characteristic.LockCurrentState.UNSECURED);
-    assert.ok(logger.logs.some((l) => l.level === 'error' && l.msg.includes('Lock command failed')));
+    assert.ok(
+      logger.logs.some((l) => l.level === 'error' && l.msg.includes('Lock command failed')),
+    );
 
     // Remote start failure rolls switch back to Off; confirmed start suppresses redundant start & inactive preset Off
     await resOn.setValue(true);
@@ -2658,7 +2954,11 @@ async function testFireAndForgetCommands() {
     await resOn.setValue(true);
     await resCoolOn.setValue(false);
     await flushMicrotasks();
-    assert.equal(deferred.calls.length, countBeforeRedundant, 'Already running preset & inactive preset Off must not send commands');
+    assert.equal(
+      deferred.calls.length,
+      countBeforeRedundant,
+      'Already running preset & inactive preset Off must not send commands',
+    );
 
     // Overlapping wake dedupe & stale non-waking poll cannot overwrite newer wake telemetry
     let resolveSlowPoll;
@@ -2667,21 +2967,45 @@ async function testFireAndForgetCommands() {
     platform.bridge.getTelemetry = () => {
       pollIdx++;
       if (pollIdx === 1) {
-        return new Promise((r) => { resolveSlowPoll = r; });
+        return new Promise((r) => {
+          resolveSlowPoll = r;
+        });
       }
-      return new Promise((r) => { resolveWakePoll = r; });
+      return new Promise((r) => {
+        resolveWakePoll = r;
+      });
     };
     const slowPollPromise = handler.refreshTelemetry({ wake: false, force: true });
     await flushMicrotasks();
     assert.equal(handler.requestWake(), 'started');
-    assert.equal(handler.requestWake(), 'duplicate', 'Duplicate wake while queued/running must be dropped');
+    assert.equal(
+      handler.requestWake(),
+      'duplicate',
+      'Duplicate wake while queued/running must be dropped',
+    );
     await waitFor(() => Boolean(resolveWakePoll));
-    resolveWakePoll({ vin: vehicle.vin, external_temp: 25, doors: {}, windows: {}, locks: {}, raw: {} });
+    resolveWakePoll({
+      vin: vehicle.vin,
+      external_temp: 25,
+      doors: {},
+      windows: {},
+      locks: {},
+      raw: {},
+    });
     await handler.whenWakeIdle();
-    resolveSlowPoll({ vin: vehicle.vin, external_temp: 5, doors: {}, windows: {}, locks: {}, raw: {} });
+    resolveSlowPoll({
+      vin: vehicle.vin,
+      external_temp: 5,
+      doors: {},
+      windows: {},
+      locks: {},
+      raw: {},
+    });
     await slowPollPromise;
     assert.equal(
-      accessory.getServiceById(Service.TemperatureSensor, 'ext-temp').getCharacteristic(Characteristic.CurrentTemperature).value,
+      accessory
+        .getServiceById(Service.TemperatureSensor, 'ext-temp')
+        .getCharacteristic(Characteristic.CurrentTemperature).value,
       25,
       'Stale slower poll must not overwrite newer wake telemetry',
     );
@@ -2696,11 +3020,18 @@ async function testFireAndForgetCommands() {
 
     platform.bridge.getTelemetry = async () => null;
     await handler.refreshTelemetry({ wake: false, force: false });
-    assert.equal(lockCurrent.value, Characteristic.LockCurrentState.UNSECURED, 'Skipped null telemetry must keep UNSECURED state');
+    assert.equal(
+      lockCurrent.value,
+      Characteristic.LockCurrentState.UNSECURED,
+      'Skipped null telemetry must keep UNSECURED state',
+    );
 
     // Concurrent refreshTelemetry started BEFORE lock must not overwrite confirmed lock state
     let resolvePreLockTel;
-    platform.bridge.getTelemetry = () => new Promise((r) => { resolvePreLockTel = r; });
+    platform.bridge.getTelemetry = () =>
+      new Promise((r) => {
+        resolvePreLockTel = r;
+      });
     const preLockTelPromise = handler.refreshTelemetry({ force: true });
     await waitFor(() => Boolean(resolvePreLockTel));
     await lockTarget.setValue(Characteristic.LockTargetState.SECURED);
@@ -2709,13 +3040,26 @@ async function testFireAndForgetCommands() {
     await handler['lockRunner'].whenIdle();
     await flushMicrotasks();
     assert.equal(lockCurrent.value, Characteristic.LockCurrentState.SECURED);
-    resolvePreLockTel({ vin: vehicle.vin, doors: {}, windows: {}, locks: { front_left_lock: 'UNLOCKED' }, raw: {} });
+    resolvePreLockTel({
+      vin: vehicle.vin,
+      doors: {},
+      windows: {},
+      locks: { front_left_lock: 'UNLOCKED' },
+      raw: {},
+    });
     await preLockTelPromise;
-    assert.equal(lockCurrent.value, Characteristic.LockCurrentState.SECURED, 'Stale pre-lock telemetry must not revert lock state');
+    assert.equal(
+      lockCurrent.value,
+      Characteristic.LockCurrentState.SECURED,
+      'Stale pre-lock telemetry must not revert lock state',
+    );
 
     // Unlock Tailgate must update stateful Doors LockMechanism to UNSECURED
     platform.config.exposeTailgateUnlockSwitch = true;
-    const accTg = new api.platformAccessory(vehicle.name, api.hap.uuid.generate(`tg-${vehicle.vin}`));
+    const accTg = new api.platformAccessory(
+      vehicle.name,
+      api.hap.uuid.generate(`tg-${vehicle.vin}`),
+    );
     const hTg = new SubaruVehicleAccessory(platform, accTg, vehicle);
     const tgSvc = accTg.getServiceById(Service.Switch, 'unlock-tailgate');
     const tgLock = accTg.getServiceById(Service.LockMechanism, 'lock-doors');
@@ -2724,13 +3068,22 @@ async function testFireAndForgetCommands() {
     deferred.pending.shift().resolve(true);
     await hTg['tailgateRunner'].whenIdle();
     await flushMicrotasks();
-    assert.equal(tgLock.getCharacteristic(Characteristic.LockCurrentState).value, Characteristic.LockCurrentState.UNSECURED);
-    assert.equal(tgLock.getCharacteristic(Characteristic.LockTargetState).value, Characteristic.LockTargetState.UNSECURED);
+    assert.equal(
+      tgLock.getCharacteristic(Characteristic.LockCurrentState).value,
+      Characteristic.LockCurrentState.UNSECURED,
+    );
+    assert.equal(
+      tgLock.getCharacteristic(Characteristic.LockTargetState).value,
+      Characteristic.LockTargetState.UNSECURED,
+    );
     hTg.dispose();
 
     // Horn auto-off timer is scheduled when Horn turns On and cleared on dispose()
     platform.config.exposeHornSwitch = true;
-    const accHorn = new api.platformAccessory(vehicle.name, api.hap.uuid.generate(`horn-${vehicle.vin}`));
+    const accHorn = new api.platformAccessory(
+      vehicle.name,
+      api.hap.uuid.generate(`horn-${vehicle.vin}`),
+    );
     const hHorn = new SubaruVehicleAccessory(platform, accHorn, vehicle);
     const hHornSvc = accHorn.getServiceById(Service.Switch, 'panic-horn');
     await hHornSvc.getCharacteristic(Characteristic.On).setValue(true);
@@ -2765,7 +3118,10 @@ async function testFireAndForgetCommands() {
     );
     platform.bridge = deferred.bridge;
 
-    const accessory = new api.platformAccessory(vehicle.name, api.hap.uuid.generate(`scene-switch-${vehicle.vin}`));
+    const accessory = new api.platformAccessory(
+      vehicle.name,
+      api.hap.uuid.generate(`scene-switch-${vehicle.vin}`),
+    );
     const handler = new SubaruVehicleAccessory(platform, accessory, vehicle);
     const resPrimary = accessory.getServiceById(Service.Switch, 'remote-start-primary');
     const resCool = accessory.getServiceById(Service.Switch, 'remote-start-full-cool');
@@ -2796,9 +3152,17 @@ async function testFireAndForgetCommands() {
     assert.equal(resCool.getCharacteristic(Characteristic.On).value, false);
     await resCool.getCharacteristic(Characteristic.On).setValue(true);
     await flushMicrotasks();
-    assert.equal(resCool.getCharacteristic(Characteristic.On).value, true, 'Cancelling pendingStopTimer must sync switch back to On');
+    assert.equal(
+      resCool.getCharacteristic(Characteristic.On).value,
+      true,
+      'Cancelling pendingStopTimer must sync switch back to On',
+    );
     await new Promise((r) => setTimeout(r, 60));
-    assert.equal(deferred.calls.length, 2, 'Cancelling pendingStopTimer must not send remote_start or remote_stop');
+    assert.equal(
+      deferred.calls.length,
+      2,
+      'Cancelling pendingStopTimer must not send remote_start or remote_stop',
+    );
 
     handler.dispose();
     platform.commandQueue.dispose();
@@ -2821,7 +3185,10 @@ async function testFireAndForgetCommands() {
     );
     platform.bridge = deferred.bridge;
 
-    const accessory = new api.platformAccessory(vehicle.name, api.hap.uuid.generate(`ff-stateless-${vehicle.vin}`));
+    const accessory = new api.platformAccessory(
+      vehicle.name,
+      api.hap.uuid.generate(`ff-stateless-${vehicle.vin}`),
+    );
     const handler = new SubaruVehicleAccessory(platform, accessory, vehicle);
 
     assert.equal(accessory.getServiceById(Service.LockMechanism, 'lock-doors'), undefined);
@@ -2849,7 +3216,11 @@ async function testFireAndForgetCommands() {
     const callsBeforeOff = deferred.calls.length;
     await startBtn.getCharacteristic(Characteristic.On).setValue(false);
     await flushMicrotasks();
-    assert.equal(deferred.calls.length, callsBeforeOff, 'Turning stateless start button Off must not send remote_stop');
+    assert.equal(
+      deferred.calls.length,
+      callsBeforeOff,
+      'Turning stateless start button Off must not send remote_stop',
+    );
 
     await stopBtn.getCharacteristic(Characteristic.On).setValue(true);
     await flushMicrotasks();
@@ -2865,14 +3236,18 @@ async function testFireAndForgetCommands() {
     platform.commandQueue.dispose();
   }
 
-  console.log('   ✓ Fire-and-forget IntentRunner (stateful rollback/dedupe & stateless buttons mode) passed');
+  console.log(
+    '   ✓ Fire-and-forget IntentRunner (stateful rollback/dedupe & stateless buttons mode) passed',
+  );
 }
 
 // ============================================================================
 // 7. Account-Wide Priority CommandQueue & Automation Ordering
 // ============================================================================
 async function testCommandQueueAndPriority() {
-  console.log('7. Testing account-wide priority CommandQueue (spacing, priority overtake, multi-vehicle & dispose)...');
+  console.log(
+    '7. Testing account-wide priority CommandQueue (spacing, priority overtake, multi-vehicle & dispose)...',
+  );
 
   // 7a. Spacing, failure isolation, backward clock jump safety, throwing callbacks & config parsing
   {
@@ -2897,24 +3272,42 @@ async function testCommandQueueAndPriority() {
     });
 
     const order = [];
-    const pUnlock = queue.run('unlock', async () => {
-      order.push('unlock');
-      // Simulate backward wall-clock jump while task ran
-      clock -= 60_000;
-      throw new Error('transient unlock error');
-    }, { priority: 0 });
-    const pStart = queue.run('remote_start', async () => {
-      order.push('remote_start');
-      clock -= 60_000;
-      return 'started';
-    }, { priority: 10 });
+    const pUnlock = queue.run(
+      'unlock',
+      async () => {
+        order.push('unlock');
+        // Simulate backward wall-clock jump while task ran
+        clock -= 60_000;
+        throw new Error('transient unlock error');
+      },
+      { priority: 0 },
+    );
+    const pStart = queue.run(
+      'remote_start',
+      async () => {
+        order.push('remote_start');
+        clock -= 60_000;
+        return 'started';
+      },
+      { priority: 10 },
+    );
 
     assert.equal(await pStart, 'started');
     await assert.rejects(() => pUnlock, /transient unlock error/);
-    assert.deepEqual(order, ['remote_start', 'unlock'], 'Higher priority remote_start must run before unlock');
+    assert.deepEqual(
+      order,
+      ['remote_start', 'unlock'],
+      'Higher priority remote_start must run before unlock',
+    );
     assert.ok(sleepCalls.includes(500), 'Expected initial batchWindowMs sleep');
-    assert.ok(sleepCalls.includes(2000), 'Expected minGapMs pause clamped to <= minGapMs on backward clock jump');
-    assert.ok(sleepCalls.every((ms) => ms <= 2000), `Backward clock jump inflated sleep: ${sleepCalls.join(', ')}`);
+    assert.ok(
+      sleepCalls.includes(2000),
+      'Expected minGapMs pause clamped to <= minGapMs on backward clock jump',
+    );
+    assert.ok(
+      sleepCalls.every((ms) => ms <= 2000),
+      `Backward clock jump inflated sleep: ${sleepCalls.join(', ')}`,
+    );
 
     // Empty-string and out-of-range config parsing
     const cfgApi = new HomebridgeAPI();
@@ -2928,13 +3321,27 @@ async function testCommandQueueAndPriority() {
       },
       cfgApi,
     );
-    assert.equal(cfgPlat.commandQueue['options'].minGapMs, 2000, 'Empty commandGapSeconds must fall back to default 2s');
-    assert.equal(cfgPlat.commandQueue['options'].batchWindowMs, 10000, 'commandBatchWindowMs must clamp to 10s');
+    assert.equal(
+      cfgPlat.commandQueue['options'].minGapMs,
+      2000,
+      'Empty commandGapSeconds must fall back to default 2s',
+    );
+    assert.equal(
+      cfgPlat.commandQueue['options'].batchWindowMs,
+      10000,
+      'commandBatchWindowMs must clamp to 10s',
+    );
     cfgPlat.commandQueue.dispose();
 
     // Dispose rejects waiting entries cleanly
     let releaseBlocker;
-    const blocker = queue.run('first', () => new Promise((r) => { releaseBlocker = r; }));
+    const blocker = queue.run(
+      'first',
+      () =>
+        new Promise((r) => {
+          releaseBlocker = r;
+        }),
+    );
     const waiting = queue.run('second', async () => 'never');
     await flushMicrotasks();
     queue.dispose();
@@ -2985,15 +3392,26 @@ async function testCommandQueueAndPriority() {
       raw: {},
     });
     await h1.refreshTelemetry({ force: true });
-    assert.equal(lockSvc1.getCharacteristic(Characteristic.LockCurrentState).value, Characteristic.LockCurrentState.UNSECURED);
+    assert.equal(
+      lockSvc1.getCharacteristic(Characteristic.LockCurrentState).value,
+      Characteristic.LockCurrentState.UNSECURED,
+    );
 
     // Fire unlock first, then remote_start within batchWindowMs, plus second vehicle lock
-    await lockSvc1.getCharacteristic(Characteristic.LockTargetState).setValue(Characteristic.LockTargetState.UNSECURED);
+    await lockSvc1
+      .getCharacteristic(Characteristic.LockTargetState)
+      .setValue(Characteristic.LockTargetState.UNSECURED);
     await resSvc1.getCharacteristic(Characteristic.On).setValue(true);
-    await lockSvc2.getCharacteristic(Characteristic.LockTargetState).setValue(Characteristic.LockTargetState.UNSECURED);
+    await lockSvc2
+      .getCharacteristic(Characteristic.LockTargetState)
+      .setValue(Characteristic.LockTargetState.UNSECURED);
 
     await waitFor(() => deferred.calls.length >= 1);
-    assert.equal(deferred.calls.length, 1, 'Only one command may run at a time across all vehicles');
+    assert.equal(
+      deferred.calls.length,
+      1,
+      'Only one command may run at a time across all vehicles',
+    );
     assert.equal(deferred.calls[0].command, 'remote_start', 'remote_start must overtake unlock');
     assert.ok(logger.logs.some((l) => l.msg.includes('goes first, ahead of')));
 
@@ -3005,14 +3423,24 @@ async function testCommandQueueAndPriority() {
       return { vin: v1.vin, doors: {}, windows: {}, locks: {}, raw: {} };
     };
     await h1.refreshTelemetry({ wake: false, force: false });
-    assert.equal(getTelCalled, false, 'Background cache poll must defer while CommandQueue is busy');
+    assert.equal(
+      getTelCalled,
+      false,
+      'Background cache poll must defer while CommandQueue is busy',
+    );
     platform.bridge.getTelemetry = origGetTelemetry;
 
     // Finish remote_start -> LockCurrentState updates to SECURED, LockTargetState stays UNSECURED while unlock is pending
     deferred.pending.shift().resolve(true);
     await waitFor(() => deferred.calls.length >= 2);
-    assert.equal(lockSvc1.getCharacteristic(Characteristic.LockCurrentState).value, Characteristic.LockCurrentState.SECURED);
-    assert.equal(lockSvc1.getCharacteristic(Characteristic.LockTargetState).value, Characteristic.LockTargetState.UNSECURED);
+    assert.equal(
+      lockSvc1.getCharacteristic(Characteristic.LockCurrentState).value,
+      Characteristic.LockCurrentState.SECURED,
+    );
+    assert.equal(
+      lockSvc1.getCharacteristic(Characteristic.LockTargetState).value,
+      Characteristic.LockTargetState.UNSECURED,
+    );
     assert.equal(deferred.calls[1].vin, v1.vin);
     assert.equal(deferred.calls[1].command, 'unlock');
 
@@ -3020,8 +3448,14 @@ async function testCommandQueueAndPriority() {
     deferred.setTelemetry({ vin: v1.vin, doors: {}, windows: {}, locks: {}, raw: {} });
     deferred.pending.shift().resolve(false);
     await waitFor(() => deferred.calls.length >= 3);
-    assert.equal(lockSvc1.getCharacteristic(Characteristic.LockCurrentState).value, Characteristic.LockCurrentState.SECURED);
-    assert.equal(lockSvc1.getCharacteristic(Characteristic.LockTargetState).value, Characteristic.LockTargetState.SECURED);
+    assert.equal(
+      lockSvc1.getCharacteristic(Characteristic.LockCurrentState).value,
+      Characteristic.LockCurrentState.SECURED,
+    );
+    assert.equal(
+      lockSvc1.getCharacteristic(Characteristic.LockTargetState).value,
+      Characteristic.LockTargetState.SECURED,
+    );
     assert.equal(deferred.calls[2].vin, v2.vin);
     assert.equal(deferred.calls[2].command, 'unlock');
     deferred.pending.shift().resolve(true);
@@ -3035,13 +3469,18 @@ async function testCommandQueueAndPriority() {
     await platform.commandQueue.whenIdle();
 
     // Unlock v1 first, then standalone remote_start -> marks LockCurrentState & LockTargetState SECURED
-    await lockSvc1.getCharacteristic(Characteristic.LockTargetState).setValue(Characteristic.LockTargetState.UNSECURED);
+    await lockSvc1
+      .getCharacteristic(Characteristic.LockTargetState)
+      .setValue(Characteristic.LockTargetState.UNSECURED);
     await waitFor(() => deferred.calls.length >= 5);
     deferred.pending.shift().resolve(true);
     await h1['lockRunner'].whenIdle();
     await platform.commandQueue.whenIdle();
     await flushMicrotasks();
-    assert.equal(lockSvc1.getCharacteristic(Characteristic.LockCurrentState).value, Characteristic.LockCurrentState.UNSECURED);
+    assert.equal(
+      lockSvc1.getCharacteristic(Characteristic.LockCurrentState).value,
+      Characteristic.LockCurrentState.UNSECURED,
+    );
 
     await resSvc1.getCharacteristic(Characteristic.On).setValue(true);
     await waitFor(() => deferred.calls.length >= 6);
@@ -3065,7 +3504,9 @@ async function testCommandQueueAndPriority() {
     platform.commandQueue.dispose();
   }
 
-  console.log('   ✓ Account-wide priority CommandQueue, batch ordering, multi-vehicle & dispose passed');
+  console.log(
+    '   ✓ Account-wide priority CommandQueue, batch ordering, multi-vehicle & dispose passed',
+  );
 }
 
 async function main() {

@@ -3,46 +3,28 @@
   "displayName": "Homebridge SubaruLink",
   "version": "2.0.0",
   "description": "Control your Subaru in Apple Home via MySubaru Connected Services (STARLINK) — locks, remote start, climate, lights, horn, EV charging, and sensors.",
-  "author": {
-    "name": "misraaks",
-    "url": "https://github.com/misraaks"
-  },
-  "license": "Apache-2.0",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
-  "packageManager": "pnpm@12.28.0",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/misraaks/homebridge-subarulink.git"
-  },
+  "keywords": [
+    "car",
+    "homebridge-plugin",
+    "homekit",
+    "mysubaru",
+    "starlink",
+    "subaru",
+    "subarulink",
+    "supports-hap"
+  ],
   "homepage": "https://github.com/misraaks/homebridge-subarulink#readme",
   "bugs": {
     "url": "https://github.com/misraaks/homebridge-subarulink/issues"
   },
-  "keywords": [
-    "homebridge-plugin",
-    "supports-hap",
-    "subaru",
-    "mysubaru",
-    "subarulink",
-    "starlink",
-    "homekit",
-    "car"
-  ],
-  "engines": {
-    "node": "^22 || ^24 || ^26",
-    "homebridge": "^1.8.0 || ^2.0.0"
+  "license": "Apache-2.0",
+  "author": {
+    "name": "misraaks",
+    "url": "https://github.com/misraaks"
   },
-  "scripts": {
-    "clean": "node -e \"fs.rmSync('./dist', { recursive: true, force: true })\"",
-    "build": "pnpm run clean && tsc",
-    "typecheck": "tsc --noEmit",
-    "lint": "oxlint --type-aware",
-    "prepack": "pnpm run build",
-    "watch": "tsc --watch",
-    "auth": "node scripts/interactive-auth.mjs",
-    "test": "node scripts/smoke-test.mjs",
-    "test:2fa-live": "node scripts/test-2fa-live.mjs"
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/misraaks/homebridge-subarulink.git"
   },
   "files": [
     "dist",
@@ -53,11 +35,32 @@
     "LICENSE",
     "NOTICE"
   ],
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "clean": "node -e \"fs.rmSync('./dist', { recursive: true, force: true })\"",
+    "build": "pnpm run clean && tsc",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --type-aware",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check",
+    "prepack": "pnpm run build",
+    "watch": "tsc --watch",
+    "auth": "node scripts/interactive-auth.mjs",
+    "test": "node scripts/smoke-test.mjs",
+    "test:2fa-live": "node scripts/test-2fa-live.mjs"
+  },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "homebridge": "^2.5.1",
-    "oxlint": "^1.97.0",
-    "oxlint-tsgolint": "^7.0.2009",
-    "typescript": "^7.0.2"
-  }
+    "homebridge": "^2.6.0",
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0",
+    "oxlint-tsgolint": "^7.1.2000",
+    "typescript": "^7.1.2"
+  },
+  "engines": {
+    "homebridge": "^1.8.0 || ^2.0.0",
+    "node": "^22 || ^24 || ^26"
+  },
+  "packageManager": "pnpm@12.30.1"
 }
