@@ -54,7 +54,7 @@
     "NOTICE"
   ],
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "homebridge": "^2.5.1",
     "oxlint": "^1.97.0",
     "oxlint-tsgolint": "^7.0.2009",
