@@ -50,16 +50,18 @@ function expandHome(inputPath) {
 }
 
 function createConsoleLogger() {
-  const emit = (level) => (...args) => {
-    const msg = args.map(String).join(' ');
-    if (level === 'error') {
-      console.error(`[ERROR] ${msg}`);
-    } else if (level === 'warn') {
-      console.warn(`[WARN] ${msg}`);
-    } else if (level !== 'debug') {
-      console.log(`[INFO] ${msg}`);
-    }
-  };
+  const emit =
+    (level) =>
+    (...args) => {
+      const msg = args.map(String).join(' ');
+      if (level === 'error') {
+        console.error(`[ERROR] ${msg}`);
+      } else if (level === 'warn') {
+        console.warn(`[WARN] ${msg}`);
+      } else if (level !== 'debug') {
+        console.log(`[INFO] ${msg}`);
+      }
+    };
   return Object.assign(emit('info'), {
     info: emit('info'),
     warn: emit('warn'),
@@ -146,7 +148,9 @@ async function main() {
       }
     } else {
       if (existingCfgPath) {
-        console.log(`Config file not found at "${existingCfgPath}". Proceeding with manual entry.\n`);
+        console.log(
+          `Config file not found at "${existingCfgPath}". Proceeding with manual entry.\n`,
+        );
       }
       username = await ask('MySubaru Username (email): ');
       password = await ask('MySubaru Password: ');
@@ -189,7 +193,9 @@ async function main() {
         );
       }
       const dest = reqRes.destination ? ` (${reqRes.destination})` : '';
-      console.log(`Verification code sent via "${reqRes.contactMethod}"${dest}! Check your email or SMS.`);
+      console.log(
+        `Verification code sent via "${reqRes.contactMethod}"${dest}! Check your email or SMS.`,
+      );
       const code = await ask('Enter the 6-digit verification code: ');
       const verifyRes = await client.submit2fa(code);
       console.log('2FA Verification result:', verifyRes);

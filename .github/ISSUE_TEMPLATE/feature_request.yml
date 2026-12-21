@@ -1,7 +1,7 @@
 name: Feature Request
 description: Suggest an enhancement, new HomeKit service mapping, or configuration option
-title: "[Feature]: "
-labels: ["enhancement"]
+title: '[Feature]: '
+labels: ['enhancement']
 body:
   - type: textarea
     id: summary
@@ -26,4 +26,3 @@ body:
       description: If applicable, mention your vehicle model/year and whether `G-Two/subarulink` already exposes the underlying field or command.
     validations:
       required: false
-

@@ -3,6 +3,8 @@
 ## Commands
 
 ```bash
+pnpm run fmt            # Format repository with Oxfmt
+pnpm run fmt:check      # Check formatting with Oxfmt
 pnpm run typecheck      # tsc --noEmit
 pnpm run lint           # Type-aware Oxlint across src/ and scripts/
 pnpm run build          # Compile src/ to dist/

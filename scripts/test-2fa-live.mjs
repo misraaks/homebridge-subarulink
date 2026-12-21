@@ -104,18 +104,20 @@ function createPromptHelper() {
 
 function createCapturingLogger() {
   const logs = [];
-  const emit = (level, prefix) => (...args) => {
-    const msg = args.map(String).join(' ');
-    logs.push({ level, msg });
-    const tag = `[${level.toUpperCase()}]`;
-    if (level === 'error') {
-      console.error(`  ${prefix}${tag} ${msg}`);
-    } else if (level === 'warn') {
-      console.warn(`  ${prefix}${tag} ${msg}`);
-    } else {
-      console.log(`  ${prefix}${tag} ${msg}`);
-    }
-  };
+  const emit =
+    (level, prefix) =>
+    (...args) => {
+      const msg = args.map(String).join(' ');
+      logs.push({ level, msg });
+      const tag = `[${level.toUpperCase()}]`;
+      if (level === 'error') {
+        console.error(`  ${prefix}${tag} ${msg}`);
+      } else if (level === 'warn') {
+        console.warn(`  ${prefix}${tag} ${msg}`);
+      } else {
+        console.log(`  ${prefix}${tag} ${msg}`);
+      }
+    };
   const logger = Object.assign(emit('info', ''), {
     info: emit('info', ''),
     warn: emit('warn', ''),
@@ -135,10 +137,7 @@ function assertNoSecretsInLogs(logs, secrets) {
   const needles = secrets.filter((s) => typeof s === 'string' && s.length >= 4);
   for (const entry of logs) {
     for (const secret of needles) {
-      assert.ok(
-        !entry.msg.includes(secret),
-        `Sensitive value leaked in ${entry.level} log line!`,
-      );
+      assert.ok(!entry.msg.includes(secret), `Sensitive value leaked in ${entry.level} log line!`);
     }
   }
 }
@@ -216,11 +215,7 @@ async function main() {
 
     const runClientRestart = async (extraConfig, { discover = false } = {}) => {
       const logger = createCapturingLogger();
-      const client = new SubaruClient(
-        logger,
-        { ...baseConfig, ...extraConfig },
-        tmpStorage,
-      );
+      const client = new SubaruClient(logger, { ...baseConfig, ...extraConfig }, tmpStorage);
       let ok = false;
       let vehicles = [];
       try {
@@ -245,7 +240,11 @@ async function main() {
       step1.logs.some((l) => l.level === 'warn' && l.msg.includes('MySubaru 2FA is required')),
       'Expected 2fa_required warning with available contact methods',
     );
-    assert.equal(fs.existsSync(sessionFilePath), false, 'Expected no 2fa-session.json on 2fa_required');
+    assert.equal(
+      fs.existsSync(sessionFilePath),
+      false,
+      'Expected no 2fa-session.json on 2fa_required',
+    );
     console.log('✓ Step 1a passed: 2fa_required logged with formatted contact methods.');
 
     console.log('\n--- Step 1b/5: Invalid contact method (expect error, never "code sent") ---');
@@ -303,7 +302,11 @@ async function main() {
       } else {
         assert.ok(fs.existsSync(sessionFilePath), 'Expected 2fa-session.json to exist on disk');
         const mode = fs.statSync(sessionFilePath).mode & 0o777;
-        assert.equal(mode, 0o600, `Expected 0600 permissions on 2fa-session.json, got ${mode.toString(8)}`);
+        assert.equal(
+          mode,
+          0o600,
+          `Expected 0600 permissions on 2fa-session.json, got ${mode.toString(8)}`,
+        );
 
         const saved = JSON.parse(fs.readFileSync(sessionFilePath, 'utf8'));
         for (const c of saved.cookies || []) {
@@ -313,14 +316,19 @@ async function main() {
           (c) => `${c.name} (domain=${c.domain}, host_only=${c.host_only}, path=${c.path})`,
         );
         const ttlSec = Math.round((saved.expires_at || 0) - Date.now() / 1000);
-        console.log(`✓ Persisted 2fa-session.json (0600, TTL ~${ttlSec}s): ${cookieSummary.join('; ')}`);
+        console.log(
+          `✓ Persisted 2fa-session.json (0600, TTL ~${ttlSec}s): ${cookieSummary.join('; ')}`,
+        );
       }
 
       const arrived = await prompt.askYesNo('Did the 6-digit MySubaru 2FA code arrive?', true);
       if (arrived) {
         break;
       }
-      const retryReq = await prompt.askYesNo('Request again with a different contact method?', false);
+      const retryReq = await prompt.askYesNo(
+        'Request again with a different contact method?',
+        false,
+      );
       if (!retryReq) {
         throw new Error('Aborted because 2FA code was not received.');
       }
@@ -330,7 +338,9 @@ async function main() {
     // Step 3: Optional typo checks (non-6-digit and/or wrong 6-digit)
     // ------------------------------------------------------------------
     console.log('\n--- Step 3/5: Optional typo / retry preservation checks ---');
-    if (await prompt.askYesNo('Test non-6-digit typo ("12345")? (0 MySubaru attempts used)', true)) {
+    if (
+      await prompt.askYesNo('Test non-6-digit typo ("12345")? (0 MySubaru attempts used)', true)
+    ) {
       const step3a = await runClientRestart({
         twoFactorContactMethod: chosenMethod,
         twoFactorCode: '12345',
@@ -340,7 +350,10 @@ async function main() {
         step3a.logs.some((l) => l.level === 'error' && l.msg.includes('6 digits')),
         'Expected 6-digit validation error',
       );
-      assert.ok(fs.existsSync(sessionFilePath), 'Expected 2fa-session.json preserved after 5-digit typo');
+      assert.ok(
+        fs.existsSync(sessionFilePath),
+        'Expected 2fa-session.json preserved after 5-digit typo',
+      );
       console.log('✓ Non-6-digit typo rejected locally and preserved 2fa-session.json.');
     }
 
@@ -355,13 +368,18 @@ async function main() {
         twoFactorCode: '000000',
       });
       assert.equal(step3b.ok, false);
-      assert.ok(step3b.logs.some((l) => l.level === 'error'), 'Expected error on wrong 6-digit code');
+      assert.ok(
+        step3b.logs.some((l) => l.level === 'error'),
+        'Expected error on wrong 6-digit code',
+      );
       assert.ok(
         !step3b.logs.some((l) => l.msg.includes('Pre-connect 2FA verify fell back to fresh login')),
         'Wrong 6-digit code should NOT fall back to a fresh login',
       );
       assert.ok(fs.existsSync(sessionFilePath), 'Expected 2fa-session.json preserved for retry');
-      console.log('✓ Wrong 6-digit code rejected cleanly without double-submission; session preserved.');
+      console.log(
+        '✓ Wrong 6-digit code rejected cleanly without double-submission; session preserved.',
+      );
     }
 
     // ------------------------------------------------------------------
@@ -396,7 +414,10 @@ async function main() {
           'Expected 2fa-session.json to be deleted after successful registration',
         );
       } else {
-        const retry = await prompt.askYesNo('Code was not accepted. Try entering the code again?', true);
+        const retry = await prompt.askYesNo(
+          'Code was not accepted. Try entering the code again?',
+          true,
+        );
         if (!retry) {
           throw new Error('2FA verification failed.');
         }
@@ -411,25 +432,39 @@ async function main() {
     console.log(`✓ Discovered ${discoveredVehicles.length} vehicle(s):`);
     for (const v of discoveredVehicles) {
       const redactedVin = v.vin ? `***${String(v.vin).slice(-4)}` : 'unknown';
-      console.log(`  - ${v.name} (${v.model_year} ${v.model_name}, VIN ${redactedVin}, gen=${v.api_gen})`);
+      console.log(
+        `  - ${v.name} (${v.model_year} ${v.model_name}, VIN ${redactedVin}, gen=${v.api_gen})`,
+      );
     }
-    console.log('✓ Confirmed 2fa-session.json was deleted and no secrets/cookies appeared in logs.');
+    console.log(
+      '✓ Confirmed 2fa-session.json was deleted and no secrets/cookies appeared in logs.',
+    );
 
     // ------------------------------------------------------------------
     // Step 5: Post-registration restarts (leftover 2FA fields + cleared fields)
     // ------------------------------------------------------------------
-    console.log('\n--- Step 5a/5: Restart with leftover 2FA fields (expect immediate connect, zero warnings) ---');
+    console.log(
+      '\n--- Step 5a/5: Restart with leftover 2FA fields (expect immediate connect, zero warnings) ---',
+    );
     const step5a = await runClientRestart({
       twoFactorContactMethod: chosenMethod,
       twoFactorCode: acceptedCode,
     });
-    assert.equal(step5a.ok, true, 'Expected registered deviceId to connect cleanly even with leftover 2FA fields');
+    assert.equal(
+      step5a.ok,
+      true,
+      'Expected registered deviceId to connect cleanly even with leftover 2FA fields',
+    );
     assert.equal(step5a.logs.filter((l) => l.level === 'warn').length, 0);
     assert.equal(fs.existsSync(sessionFilePath), false);
 
     console.log('\n--- Step 5b/5: Restart with cleared 2FA fields (expect immediate connect) ---');
     const step5b = await runClientRestart({ twoFactorContactMethod: '', twoFactorCode: '' });
-    assert.equal(step5b.ok, true, 'Expected registered deviceId to connect immediately without 2FA');
+    assert.equal(
+      step5b.ok,
+      true,
+      'Expected registered deviceId to connect immediately without 2FA',
+    );
     assert.equal(fs.existsSync(sessionFilePath), false);
 
     let registeredDeviceId = '(unknown)';
@@ -442,9 +477,7 @@ async function main() {
     console.log('  ALL LIVE 2FA VERIFICATION STEPS PASSED!                         ');
     console.log('==================================================================');
     console.log(`Registered throwaway device: "${deviceName}" (deviceId: ${registeredDeviceId})`);
-    console.log(
-      'Optional cleanup: remove this test device from MySubaru -> Authorized Devices.',
-    );
+    console.log('Optional cleanup: remove this test device from MySubaru -> Authorized Devices.');
   } catch (err) {
     console.error('\nLive 2FA verification failed:', err.message);
     process.exitCode = 1;

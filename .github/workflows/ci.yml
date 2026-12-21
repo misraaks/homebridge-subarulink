@@ -42,6 +42,9 @@ jobs:
           save-cache: ${{ matrix.node-version == '24.x' }}
           require-lockfile: true
 
+      - name: Check formatting with Oxfmt
+        run: pnpm run fmt:check
+
       - name: Typecheck TypeScript
         run: pnpm run typecheck
 
@@ -68,7 +71,7 @@ jobs:
               if (!files.has(req)) throw new Error(`Missing required file in npm tarball: ${req}`);
             }
             for (const f of files) {
-              if (f.endsWith(".map") || f.endsWith(".py") || f.endsWith(".pyc") || f.startsWith(".runtime/")) {
+              if (f.endsWith(".map") || f.endsWith(".py") || f.endsWith(".pyc") || f.startsWith(".")) {
                 throw new Error(`Unexpected artifact in npm tarball: ${f}`);
               }
             }

@@ -349,7 +349,9 @@ export class CookieJar {
     }
 
     const baseMs =
-      typeof createdAtSeconds === 'number' && Number.isFinite(createdAtSeconds) && createdAtSeconds > 0
+      typeof createdAtSeconds === 'number' &&
+      Number.isFinite(createdAtSeconds) &&
+      createdAtSeconds > 0
         ? createdAtSeconds * 1000
         : nowMs;
 

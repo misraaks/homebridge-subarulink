@@ -99,7 +99,9 @@ interface Pending2faSessionPayload {
 }
 
 export function defaultApiHost(country: string): string {
-  const key = String(country || sc.COUNTRY_USA).trim().toUpperCase();
+  const key = String(country || sc.COUNTRY_USA)
+    .trim()
+    .toUpperCase();
   return key === sc.COUNTRY_CAN ? apiConst.API_SERVER.CAN : apiConst.API_SERVER.USA;
 }
 
@@ -388,7 +390,9 @@ export class SubaruClient {
     const preservedHash =
       consumedCodeHash !== undefined
         ? consumedCodeHash
-        : existing && Number(existing.device_id) === deviceId && typeof existing.consumed_2fa_code_hash === 'string'
+        : existing &&
+            Number(existing.device_id) === deviceId &&
+            typeof existing.consumed_2fa_code_hash === 'string'
           ? existing.consumed_2fa_code_hash
           : null;
 
@@ -403,7 +407,9 @@ export class SubaruClient {
       save_creds: 'Y',
     };
 
-    const configuredVin = String(this.config.vin ?? '').trim().toUpperCase();
+    const configuredVin = String(this.config.vin ?? '')
+      .trim()
+      .toUpperCase();
     if (configuredVin) {
       cfgPayload.default_vin = configuredVin;
     }
@@ -426,8 +432,7 @@ export class SubaruClient {
     try {
       fs.unlinkSync(this.twoFactorSessionFilePath);
     } catch (err: unknown) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err ? err.code : undefined;
+      const code = typeof err === 'object' && err !== null && 'code' in err ? err.code : undefined;
       if (code !== 'ENOENT') {
         this.log.debug(`Could not remove pending 2FA session file: ${formatLogError(err)}`);
       }
@@ -483,9 +488,7 @@ export class SubaruClient {
       return null;
     }
     try {
-      const parsed: unknown = JSON.parse(
-        fs.readFileSync(this.twoFactorSessionFilePath, 'utf8'),
-      );
+      const parsed: unknown = JSON.parse(fs.readFileSync(this.twoFactorSessionFilePath, 'utf8'));
 
       if (!isRecord(parsed)) {
         throw new Error('Pending 2FA session payload must be an object');
@@ -552,7 +555,11 @@ export class SubaruClient {
     username: string,
     country: string,
     deviceId: number,
-  ): { contactMethods: Record<string, string>; requestedMethod?: string; createdAt: number } | null {
+  ): {
+    contactMethods: Record<string, string>;
+    requestedMethod?: string;
+    createdAt: number;
+  } | null {
     if (!this.cookieJar) {
       return null;
     }
@@ -714,7 +721,10 @@ export class SubaruClient {
           }
 
           if (preConnectOk === true) {
-            this.persistStateFile(deviceId, computeConsumed2faCodeHash(deviceId, effectiveTwoFaCode));
+            this.persistStateFile(
+              deviceId,
+              computeConsumed2faCodeHash(deviceId, effectiveTwoFaCode),
+            );
             this.clearPending2faSession();
             const connected = ctrl.getVehicles().length > 0 ? true : await ctrl.connect();
             ensureNotStopped();
@@ -787,7 +797,10 @@ export class SubaruClient {
           }
 
           if (ok) {
-            this.persistStateFile(deviceId, computeConsumed2faCodeHash(deviceId, effectiveTwoFaCode));
+            this.persistStateFile(
+              deviceId,
+              computeConsumed2faCodeHash(deviceId, effectiveTwoFaCode),
+            );
             this.clearPending2faSession();
             connected = ctrl.getVehicles().length > 0 ? true : await ctrl.connect();
             ensureNotStopped();
@@ -963,7 +976,8 @@ export class SubaruClient {
 
       if (result.status === '2fa_failed') {
         const methodsText = this.formatContactMethods(result.contactMethods);
-        const suffix = methodsText !== '(none)' ? ` Available contact methods: ${methodsText}.` : '';
+        const suffix =
+          methodsText !== '(none)' ? ` Available contact methods: ${methodsText}.` : '';
         this.log.error(
           `${result.message || '2FA verification failed.'}${suffix} Fix any typo in "2FA 6-Digit Verification Code" and restart, or set "2FA Contact Method" to "Not Set (Default)" and restart to request a fresh code.`,
         );

@@ -191,7 +191,9 @@ export class SubaruVehicleAccessory {
         }
       },
       onFailure: (_i, err) =>
-        this.platform.log.error(`[${this.vehicle.name}] Tailgate unlock failed: ${formatLogError(err)}`),
+        this.platform.log.error(
+          `[${this.vehicle.name}] Tailgate unlock failed: ${formatLogError(err)}`,
+        ),
       onCallbackError,
     });
 
@@ -199,7 +201,9 @@ export class SubaruVehicleAccessory {
       execute: () => this.sendSimpleCommand('charge_start'),
       onSuccess: () => this.platform.log.info(`[${this.vehicle.name}] EV charging started.`),
       onFailure: (_i, err) =>
-        this.platform.log.error(`[${this.vehicle.name}] EV charge_start failed: ${formatLogError(err)}`),
+        this.platform.log.error(
+          `[${this.vehicle.name}] EV charge_start failed: ${formatLogError(err)}`,
+        ),
       onCallbackError,
     });
 
@@ -612,7 +616,8 @@ export class SubaruVehicleAccessory {
     const target = Number(value);
     this.lockStateVersion++;
     this.lockTargetState = target;
-    const intent: LockIntent = target === Characteristic.LockTargetState.SECURED ? 'lock' : 'unlock';
+    const intent: LockIntent =
+      target === Characteristic.LockTargetState.SECURED ? 'lock' : 'unlock';
     this.logOutcome(this.lockRunner.request(intent), intent);
   }
 
@@ -641,7 +646,9 @@ export class SubaruVehicleAccessory {
 
   private onLockFailed(intent: LockIntent, err: unknown): void {
     const label = intent === 'lock' ? 'Lock' : 'Unlock';
-    this.platform.log.error(`[${this.vehicle.name}] ${label} command failed: ${formatLogError(err)}`);
+    this.platform.log.error(
+      `[${this.vehicle.name}] ${label} command failed: ${formatLogError(err)}`,
+    );
     if (this.statelessButtons || !this.lockService || this.lockRunner.busy) {
       return;
     }
@@ -733,14 +740,17 @@ export class SubaruVehicleAccessory {
         1,
         20,
       );
-      this.engineTimer = setTimeout(() => {
-        this.platform.log.debug(
-          `[${this.vehicle.name}] Remote start ${runMinutes}-minute cycle finished; resetting HomeKit switch state to Off.`,
-        );
-        this.engineRunning = false;
-        this.activePreset = null;
-        this.syncRemoteStartSwitches();
-      }, runMinutes * 60 * 1000);
+      this.engineTimer = setTimeout(
+        () => {
+          this.platform.log.debug(
+            `[${this.vehicle.name}] Remote start ${runMinutes}-minute cycle finished; resetting HomeKit switch state to Off.`,
+          );
+          this.engineRunning = false;
+          this.activePreset = null;
+          this.syncRemoteStartSwitches();
+        },
+        runMinutes * 60 * 1000,
+      );
       this.engineTimer.unref?.();
       this.platform.log.info(
         `[${this.vehicle.name}] Remote start (${intent.preset}) active for ${runMinutes}m.`,
@@ -795,8 +805,7 @@ export class SubaruVehicleAccessory {
 
   private syncRemoteStartSwitches(): void {
     const { Characteristic } = this.platform;
-    const defaultPreset =
-      (this.platform.config.defaultPreset || 'Full Heat').trim() || 'Full Heat';
+    const defaultPreset = (this.platform.config.defaultPreset || 'Full Heat').trim() || 'Full Heat';
 
     this.primaryResSwitch?.updateCharacteristic(Characteristic.On, this.isPresetOn(defaultPreset));
 
@@ -935,10 +944,7 @@ export class SubaruVehicleAccessory {
       this.hornTimer.unref?.();
     }
     this.platform.log.info(`[${this.vehicle.name}] Horn ${on ? 'started' : 'stopped'}.`);
-    this.hornSwitch?.updateCharacteristic(
-      this.platform.Characteristic.On,
-      this.hornDisplayState(),
-    );
+    this.hornSwitch?.updateCharacteristic(this.platform.Characteristic.On, this.hornDisplayState());
   }
 
   private hornDisplayState(): boolean {
@@ -1088,8 +1094,7 @@ export class SubaruVehicleAccessory {
             ? Characteristic.StatusLowBattery.BATTERY_LEVEL_LOW
             : Characteristic.StatusLowBattery.BATTERY_LEVEL_NORMAL,
         );
-        const isCharging =
-          String(telemetry.ev_charger_state || '').toUpperCase() === 'CHARGING';
+        const isCharging = String(telemetry.ev_charger_state || '').toUpperCase() === 'CHARGING';
         this.evBatteryService.updateCharacteristic(
           Characteristic.ChargingState,
           isCharging
@@ -1099,9 +1104,7 @@ export class SubaruVehicleAccessory {
       }
 
       if (this.consecutiveRefreshFailures >= 3) {
-        this.platform.log.info(
-          `[${this.vehicle.name}] MySubaru telemetry connection recovered.`,
-        );
+        this.platform.log.info(`[${this.vehicle.name}] MySubaru telemetry connection recovered.`);
       }
       this.consecutiveRefreshFailures = 0;
 

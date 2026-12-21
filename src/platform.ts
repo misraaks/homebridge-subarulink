@@ -82,17 +82,11 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
       return;
     }
 
-    this.bridge = new SubaruClient(
-      this.log,
-      this.config,
-      this.api.user.storagePath(),
-    );
+    this.bridge = new SubaruClient(this.log, this.config, this.api.user.storagePath());
 
     this.api.on('didFinishLaunching', () => {
       this.initializePlatform().catch((err: unknown) => {
-        this.log.error(
-          `Unexpected error initializing SubaruLink platform: ${formatLogError(err)}`,
-        );
+        this.log.error(`Unexpected error initializing SubaruLink platform: ${formatLogError(err)}`);
       });
     });
 
@@ -236,9 +230,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     for (const cachedAccessory of this.accessories.slice()) {
       if (!discoveredUuids.has(cachedAccessory.UUID)) {
         this.log.info('Removing stale cached accessory:', cachedAccessory.displayName);
-        this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [
-          cachedAccessory,
-        ]);
+        this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [cachedAccessory]);
       }
     }
 
@@ -253,11 +245,14 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
       `Scheduled non-waking MySubaru server cache poll every ${fetchMinutes} minutes.`,
     );
 
-    this.pollTimer = setInterval(() => {
-      this.runPeriodicPoll(vehicles).catch((err: unknown) => {
-        this.log.debug(`Periodic telemetry poll error: ${formatLogError(err)}`);
-      });
-    }, fetchMinutes * 60 * 1000);
+    this.pollTimer = setInterval(
+      () => {
+        this.runPeriodicPoll(vehicles).catch((err: unknown) => {
+          this.log.debug(`Periodic telemetry poll error: ${formatLogError(err)}`);
+        });
+      },
+      fetchMinutes * 60 * 1000,
+    );
     this.pollTimer.unref?.();
 
     const updateMinutes = parseBoundedNumber(this.config.updateIntervalMinutes, 0, 0, 10080);
@@ -267,11 +262,14 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
       this.log.warn(
         `Scheduled active vehicle DCM wake poll (Controller.update) every ${safeUpdateMinutes} minutes. Monitor your 12V battery if the car sits undriven for several days.`,
       );
-      this.wakeTimer = setInterval(() => {
-        this.runPeriodicWake(remoteVehicles).catch((err: unknown) => {
-          this.log.debug(`Periodic wake poll error: ${formatLogError(err)}`);
-        });
-      }, safeUpdateMinutes * 60 * 1000);
+      this.wakeTimer = setInterval(
+        () => {
+          this.runPeriodicWake(remoteVehicles).catch((err: unknown) => {
+            this.log.debug(`Periodic wake poll error: ${formatLogError(err)}`);
+          });
+        },
+        safeUpdateMinutes * 60 * 1000,
+      );
       this.wakeTimer.unref?.();
     }
   }

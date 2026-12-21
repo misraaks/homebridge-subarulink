@@ -703,7 +703,10 @@ export class Connection {
               throw err;
             }
             const errName =
-              typeof err === 'object' && err !== null && 'name' in err && typeof err.name === 'string'
+              typeof err === 'object' &&
+              err !== null &&
+              'name' in err &&
+              typeof err.name === 'string'
                 ? err.name
                 : undefined;
             if (errName === 'TimeoutError') {
@@ -748,10 +751,7 @@ export class Connection {
             );
           }
 
-          if (
-            !isRecord(jsResp) ||
-            (!('success' in jsResp) && !('serviceType' in jsResp))
-          ) {
+          if (!isRecord(jsResp) || (!('success' in jsResp) && !('serviceType' in jsResp))) {
             throw new SubaruException(`Unexpected response [${currentUrl.pathname}]`);
           }
 
