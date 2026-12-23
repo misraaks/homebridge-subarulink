@@ -25,7 +25,7 @@ Available accessories depend on your vehicle model and active MySubaru plan:
 ## Installation
 
 1. In the **Homebridge UI**, open the **Plugins** tab, search for **`homebridge-subarulink`**, and click **Install**.
-2. Enter your **MySubaru Username**, **Password**, **4-Digit PIN**, and **Country** (`USA` or `CAN`), then click **Save**.
+2. Enter your **MySubaru Email**, **MySubaru Password**, **4-Digit Security PIN**, and **Region** (`USA` or `CAN`), then click **Save**.
 
 Or install via CLI:
 
@@ -45,7 +45,7 @@ Cellular commands to a vehicle typically take 8–12 seconds. Running SubaruLink
 
 MySubaru requires 2FA once to authorize Homebridge as a trusted device.
 
-1. Save your **Username**, **Password**, and **PIN** in plugin settings and restart Homebridge.
+1. Save your **MySubaru Email**, **MySubaru Password**, and **4-Digit Security PIN** in plugin settings and restart Homebridge.
 2. Open **Plugin Settings → Two-Factor Authentication & Device Identity**, pick **Email** or **SMS / Phone** under **2FA Contact Method**, save, and restart Homebridge to receive a 6-digit code.
 3. Paste the 6-digit code into **2FA 6-Digit Verification Code**, save, and restart Homebridge within a few minutes.
 4. Once connected, you're done—leaving the 2FA fields filled in afterward is harmless. _(If a code expires before you enter it, set **2FA Contact Method** back to **Not Set (Default)**, restart, then re-select **Email** or **SMS / Phone** to send a new one.)_

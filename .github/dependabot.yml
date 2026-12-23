@@ -13,6 +13,8 @@ updates:
     open-pull-requests-limit: 5
     assignees:
       - 'misraaks'
+    reviewers:
+      - 'misraaks'
     groups:
       dev-dependencies:
         dependency-type: 'development'
@@ -40,6 +42,8 @@ updates:
       default-days: 7
     open-pull-requests-limit: 5
     assignees:
+      - 'misraaks'
+    reviewers:
       - 'misraaks'
     groups:
       actions:
