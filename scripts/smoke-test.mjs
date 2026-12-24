@@ -32,6 +32,7 @@ const {
   Connection,
   Controller,
   CookieJar,
+  HttpUnauthorizedError,
   InvalidCredentials,
   InvalidPIN,
   PINLockoutProtect,
@@ -404,6 +405,7 @@ async function testConnectionAndController() {
           eventDateStr: '2026-10-29T12:00+0000',
           avgFuelConsumptionMpg: '16383', // BAD_SENSOR_VALUES sentinel
           distanceToEmptyFuelMiles10s: 310,
+          remainingFuelPercent: 0, // 0 must be preserved from vehicleStatus.json!
           vehicleStateType: 'IGNITION_OFF',
           tirePressureFrontLeftPsi: 35.12,
         },
@@ -425,7 +427,7 @@ async function testConnectionAndController() {
             windowSunroofStatus: 'TILT',
             doorFrontLeftLockStatus: 'UNLOCKED',
             doorFrontRightLockStatus: 'LOCKED',
-            remainingFuelPercent: 0, // 0 must be preserved!
+            remainingFuelPercent: 99, // Must be ignored in favor of vehicleStatus.json!
             lastUpdatedTime: '2026-10-29T12:05:00.000+0000',
           },
         },
@@ -1091,6 +1093,207 @@ async function testConnectionAndController() {
     tpmsData.last_fetch.getTime(),
     prevFetchDate.getTime(),
     'Failed fetch must not advance last_fetch',
+  );
+
+  // 2l. Upstream v0.7.22rc2 parity: IGNITION_ON normalization, vehicleStatus fuel on Safety-only,
+  //     unconditional 401 session clearing + read retry vs no remote-command retry, and apiLock through polling.
+  assert.equal(sc.IGNITION_ON, 'IGNITION_ON');
+  assert.equal(sc.IGNITION_ON_LEGACY, 'IGN-ON');
+
+  for (const apiIgnitionValue of ['IGNITION_ON', 'IGN-ON']) {
+    const ignCtrl = new Controller('u@e.com', 'p', 12345, '1234', 'dev', {
+      fetchImpl: async (urlStr) => {
+        const u = new URL(urlStr);
+        if (u.pathname.endsWith('/login.json')) {
+          return makeResponse(
+            { success: true, data: { deviceRegistered: true, vehicles: [{ vin: 'IGN_VIN' }] } },
+            { headers: { 'set-cookie': 'JSESSIONID=IGN_TOK; Path=/; Secure' } },
+          );
+        }
+        if (u.pathname.endsWith('/selectVehicle.json')) {
+          return makeResponse({
+            success: true,
+            data: {
+              vin: 'IGN_VIN',
+              nickname: 'SafetyOnly',
+              modelYear: '2025',
+              modelName: 'Crosstrek',
+              features: ['g3'],
+              subscriptionFeatures: ['SAFETY'],
+              subscriptionStatus: 'ACTIVE',
+            },
+          });
+        }
+        if (u.pathname.endsWith('/validateSession.json')) return makeResponse({ success: true });
+        if (u.pathname.endsWith('/vehicleStatus.json')) {
+          return makeResponse({
+            success: true,
+            data: {
+              odometerValue: 4200,
+              vehicleStateType: apiIgnitionValue,
+              remainingFuelPercent: 25,
+            },
+          });
+        }
+        throw new Error(`Unexpected endpoint for Safety-only vehicle: ${u.pathname}`);
+      },
+      sleepImpl: instantSleep,
+    });
+    await ignCtrl.connect();
+    await ignCtrl.fetch('IGN_VIN', true);
+    const ignInfo = await ignCtrl.getData('IGN_VIN');
+    assert.equal(
+      ignInfo.vehicle_status[sc.VEHICLE_STATE],
+      sc.IGNITION_ON,
+      `${apiIgnitionValue} must normalize to sc.IGNITION_ON`,
+    );
+    assert.equal(
+      ignInfo.vehicle_status[sc.REMAINING_FUEL_PERCENT],
+      25,
+      'Safety-only vehicle must read remainingFuelPercent from vehicleStatus.json',
+    );
+  }
+
+  // HTTP 401 behavior: vehicleStatus retries once, condition retries once, double-401 clears jar & throws,
+  // remote command clears jar & throws without re-POSTing, and apiLock holds through command polling.
+  let rcMode = 'vs401Once';
+  let rcLoginCount = 0;
+  let rcLockPosts = 0;
+  let rcPollStep = 0;
+  const rcEvents = [];
+  const rcCtrl = new Controller('u@e.com', 'p', 12345, '1234', 'dev', {
+    fetchImpl: async (urlStr) => {
+      const u = new URL(urlStr);
+      if (u.pathname.endsWith('/login.json')) {
+        rcLoginCount++;
+        return makeResponse(
+          {
+            success: true,
+            data: {
+              deviceRegistered: true,
+              vehicles: [{ vin: 'RC_VIN_A' }, { vin: 'RC_VIN_B' }],
+            },
+          },
+          { headers: { 'set-cookie': `JSESSIONID=RC_TOK_${rcLoginCount}; Path=/; Secure` } },
+        );
+      }
+      if (u.pathname.endsWith('/selectVehicle.json')) {
+        const vin = u.searchParams.get('vin');
+        rcEvents.push(`select:${vin}`);
+        return makeResponse({
+          success: true,
+          data: {
+            vin,
+            nickname: vin,
+            modelYear: '2025',
+            modelName: 'Outback',
+            features: ['g3'],
+            subscriptionFeatures: ['REMOTE'],
+            subscriptionStatus: 'ACTIVE',
+          },
+        });
+      }
+      if (u.pathname.endsWith('/validateSession.json')) return makeResponse({ success: true });
+      if (u.pathname.endsWith('/vehicleStatus.json')) {
+        rcEvents.push('vehicleStatus');
+        if (rcMode === 'vs401Once') {
+          rcMode = 'ok';
+          return makeResponse('<html><title>AdminPortal</title></html>', { status: 401 });
+        }
+        return makeResponse({
+          success: true,
+          data: { odometerValue: 777, vehicleStateType: 'IGNITION_ON', remainingFuelPercent: 50 },
+        });
+      }
+      if (u.pathname.endsWith('/condition/execute.json')) {
+        rcEvents.push('condition');
+        if (rcMode === 'cond401Once') {
+          rcMode = 'ok';
+          return makeResponse('<html><title>AdminPortal</title></html>', { status: 401 });
+        }
+        if (rcMode === 'cond401Always') {
+          return makeResponse('<html><title>AdminPortal</title></html>', { status: 401 });
+        }
+        return makeResponse({
+          success: true,
+          data: { result: { doorFrontLeftPosition: 'CLOSED' } },
+        });
+      }
+      if (u.pathname.endsWith('/lock/execute.json')) {
+        rcLockPosts++;
+        rcEvents.push('lock:post');
+        if (rcMode === 'lock401') {
+          rcMode = 'ok';
+          return makeResponse('<html><title>AdminPortal</title></html>', { status: 401 });
+        }
+        return makeResponse({ success: true, data: { serviceRequestId: 'REQ-RC' } });
+      }
+      if (u.pathname.endsWith('/remoteService/status.json')) {
+        rcPollStep++;
+        rcEvents.push(`lock:poll:${rcPollStep}`);
+        if (rcPollStep === 1) {
+          return makeResponse({ success: true, data: { remoteServiceState: 'started' } });
+        }
+        return makeResponse({
+          success: true,
+          data: { remoteServiceState: 'finished', success: true },
+        });
+      }
+      return makeResponse({ success: true });
+    },
+    sleepImpl: async () => {
+      // Yield a tick during poll sleep so concurrent tasks would interleave if apiLock were released
+      await new Promise((r) => setTimeout(r, 15));
+    },
+  });
+  await rcCtrl.connect();
+  assert.equal(rcLoginCount, 1);
+
+  // 1) 401 on vehicleStatus.json clears session once, re-authenticates, and recovers
+  assert.equal(await rcCtrl.fetch('RC_VIN_A', true), true);
+  assert.equal(rcLoginCount, 2, '401 on vehicleStatus must trigger exactly one re-login');
+
+  // 2) 401 on condition/execute.json clears session once, re-authenticates, and recovers
+  rcMode = 'cond401Once';
+  assert.equal(await rcCtrl.fetch('RC_VIN_A', true), true);
+  assert.equal(rcLoginCount, 3, '401 on condition must trigger exactly one re-login');
+
+  // 3) Persistent 401 on condition/execute.json rejects with HttpUnauthorizedError AND leaves cookieJar cleared
+  rcMode = 'cond401Always';
+  await assert.rejects(() => rcCtrl.fetch('RC_VIN_A', true), HttpUnauthorizedError);
+  assert.equal(
+    rcCtrl.connection.cookieJar.size,
+    0,
+    'Final 401 failure must still clear stale session cookies',
+  );
+
+  // Next call recovers cleanly by re-authenticating because cookies were cleared
+  rcMode = 'ok';
+  assert.equal(await rcCtrl.fetch('RC_VIN_A', true), true);
+
+  // 4) 401 on remote command clears session and rejects immediately WITHOUT re-POSTing execute.json
+  rcMode = 'lock401';
+  const loginsBeforeLock = rcLoginCount;
+  await assert.rejects(() => rcCtrl.lock('RC_VIN_A'), HttpUnauthorizedError);
+  assert.equal(rcLockPosts, 1, 'Remote command must NOT be retried on HTTP 401');
+  assert.equal(rcLoginCount, loginsBeforeLock, 'No automatic re-login inside rejected command');
+  assert.equal(
+    rcCtrl.connection.cookieJar.size,
+    0,
+    '401 on remote command must clear session cookies so next call re-authenticates',
+  );
+
+  // 5) Next lock succeeds after re-auth, and apiLock prevents concurrent fetch(RC_VIN_B) from switching VIN mid-poll
+  rcEvents.length = 0;
+  rcPollStep = 0;
+  await Promise.all([rcCtrl.lock('RC_VIN_A'), rcCtrl.fetch('RC_VIN_B', true)]);
+  const lockPostIdx = rcEvents.indexOf('lock:post');
+  const lockDoneIdx = rcEvents.indexOf('lock:poll:2');
+  const selectBIdx = rcEvents.indexOf('select:RC_VIN_B');
+  assert.ok(lockPostIdx >= 0 && lockDoneIdx > lockPostIdx, 'Lock command must poll to completion');
+  assert.ok(
+    selectBIdx === -1 || selectBIdx < lockPostIdx || selectBIdx > lockDoneIdx,
+    `apiLock must prevent select:RC_VIN_B from interleaving during lock polling: ${rcEvents.join(', ')}`,
   );
 
   console.log('   ✓ Connection & Controller protocol, redirect, retry, and abort tests passed');
@@ -1966,6 +2169,7 @@ async function testSubaruClientIntegration() {
                 data: {
                   odometerValue: 100,
                   distanceToEmptyFuelMiles10s: 16383,
+                  remainingFuelPercent: sentinelPass === 0 ? 16383 : [16383],
                   externalTemp: 21,
                   externalTempFahrenheit: 77,
                 },
@@ -1976,7 +2180,7 @@ async function testSubaruClientIntegration() {
               if (sentinelPass === 1) {
                 return makeResponse({
                   success: true,
-                  data: { result: { externalTemp: -64, remainingFuelPercent: 16383 } },
+                  data: { result: { externalTemp: -64 } },
                 });
               }
               return makeResponse({
@@ -1986,7 +2190,6 @@ async function testSubaruClientIntegration() {
                     externalTemp: [],
                     externalTempFahrenheit: [],
                     batteryVoltage: [16383],
-                    remainingFuelPercent: [16383],
                   },
                 },
               });

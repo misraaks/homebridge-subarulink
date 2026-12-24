@@ -1,7 +1,7 @@
 {
   "name": "homebridge-subarulink",
   "displayName": "Homebridge SubaruLink",
-  "version": "2.0.0",
+  "version": "2.0.1-beta.1",
   "description": "Control your Subaru in Apple Home via MySubaru Connected Services (STARLINK) — locks, remote start, climate, lights, horn, EV charging, and sensors.",
   "keywords": [
     "car",

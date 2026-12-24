@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Normalized vehicle constants ported from G-Two/subarulink v0.7.21
+ * Normalized vehicle constants ported from G-Two/subarulink v0.7.22rc2
  * (`subarulink/const.py`).
  *
  * Original Python library: https://github.com/G-Two/subarulink
@@ -75,7 +75,8 @@ export const SUNROOF_CLOSED = 'CLOSE';
 // VEHICLE_STATE Values
 export const IGNITION_OFF = 'IGNITION_OFF';
 export const IGNITION_ACC = 'IGN-ACC';
-export const IGNITION_ON = 'IGN-ON';
+export const IGNITION_ON = 'IGNITION_ON';
+export const IGNITION_ON_LEGACY = 'IGN-ON'; // Older API responses; normalized to IGNITION_ON
 export const IGNITION_ON_REMOTE = 'ENGINE_ON_REMOTE_START';
 
 export const NOT_EQUIPPED = 'NOT_EQUIPPED';
