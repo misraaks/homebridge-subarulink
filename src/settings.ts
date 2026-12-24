@@ -1,18 +1,18 @@
-import { PlatformConfig } from 'homebridge';
+import type { PlatformConfig } from "homebridge";
 
-export const PLATFORM_NAME = 'SubaruLink';
-export const PLUGIN_NAME = 'homebridge-subarulink';
+export const PLATFORM_NAME = "SubaruLink";
+export const PLUGIN_NAME = "homebridge-subarulink";
 
 /**
  * Sanitizes a display/service name so it strictly conforms to Apple HomeKit /
  * `@homebridge/hap-nodejs` v2 naming rules (starts and ends with a letter or number,
  * contains only allowed characters, and is at least 2 characters long).
  */
-export function sanitizeHapName(raw: string, fallback = 'Subaru'): string {
+export function sanitizeHapName(raw: string, fallback = "Subaru"): string {
   const cleaned = raw
-    .replace(/[^\p{L}\p{N}\p{Zs}\u2019'&!._:;()/,-]+/gu, ' ')
-    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
-    .replace(/\s+/g, ' ')
+    .replaceAll(/[^\p{L}\p{N}\p{Zs}\u2019'&!._:;()/,-]+/gu, " ")
+    .replaceAll(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
+    .replaceAll(/\s+/g, " ")
     .trim();
 
   if (cleaned.length >= 2) {
@@ -30,10 +30,10 @@ export function parseBoundedNumber(
   min: number,
   max: number,
 ): number {
-  if (raw === undefined || raw === null || typeof raw === 'boolean') {
+  if (raw === undefined || raw === null || typeof raw === "boolean") {
     return fallback;
   }
-  if (typeof raw === 'string' && raw.trim() === '') {
+  if (typeof raw === "string" && raw.trim() === "") {
     return fallback;
   }
   const num = Number(raw);
@@ -46,7 +46,7 @@ export function parseBoundedNumber(
 function stripTagBlock(input: string, tagName: string): string {
   const openToken = `<${tagName}`;
   const closeToken = `</${tagName}`;
-  let out = '';
+  let out = "";
   let pos = 0;
   const lower = input.toLowerCase();
 
@@ -63,7 +63,7 @@ function stripTagBlock(input: string, tagName: string): string {
       continue;
     }
     out += `${input.slice(pos, start)} `;
-    const openEnd = lower.indexOf('>', start + openToken.length);
+    const openEnd = lower.indexOf(">", start + openToken.length);
     if (openEnd === -1) {
       break;
     }
@@ -71,7 +71,7 @@ function stripTagBlock(input: string, tagName: string): string {
     if (closeStart === -1) {
       break;
     }
-    const closeEnd = lower.indexOf('>', closeStart + closeToken.length);
+    const closeEnd = lower.indexOf(">", closeStart + closeToken.length);
     if (closeEnd === -1) {
       break;
     }
@@ -89,11 +89,11 @@ export function stripHtmlMarkup(input: string): string {
   let previous: string;
   do {
     previous = current;
-    current = stripTagBlock(current, 'script');
-    current = stripTagBlock(current, 'style');
-    current = current.replace(/<[^>]*>/g, ' ');
+    current = stripTagBlock(current, "script");
+    current = stripTagBlock(current, "style");
+    current = current.replaceAll(/<[^>]*>/g, " ");
   } while (current !== previous);
-  return current.replace(/[<>]/g, '');
+  return current.replaceAll(/[<>]/g, "");
 }
 
 /**
@@ -105,15 +105,15 @@ const VIN_PATTERN =
 
 /** Replaces any VIN in log text with `[VIN]`. */
 export function redactVins(text: string): string {
-  return text.replace(VIN_PATTERN, '[VIN]');
+  return text.replaceAll(VIN_PATTERN, "[VIN]");
 }
 
 /** Converts primitive scalar values (`string`, `number`, `boolean`, `bigint`) to string; returns `null` for objects/symbols/nullish. */
 export function toScalarString(val: unknown): string | null {
-  if (typeof val === 'string') {
+  if (typeof val === "string") {
     return val;
   }
-  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') {
+  if (typeof val === "number" || typeof val === "boolean" || typeof val === "bigint") {
     return String(val);
   }
   return null;
@@ -125,10 +125,10 @@ export function extractErrorText(err: unknown): string | null {
     return err.message;
   }
   if (
-    typeof err === 'object' &&
+    typeof err === "object" &&
     err !== null &&
-    'message' in err &&
-    typeof err.message === 'string'
+    "message" in err &&
+    typeof err.message === "string"
   ) {
     return err.message;
   }
@@ -137,8 +137,8 @@ export function extractErrorText(err: unknown): string | null {
 
 /** Shows only the last 4 characters of an identifier (e.g. the MySubaru device ID) in logs. */
 export function maskIdentifier(id: unknown): string {
-  const s = toScalarString(id) ?? '';
-  return s.length > 4 ? `…${s.slice(-4)}` : '…';
+  const s = toScalarString(id) ?? "";
+  return s.length > 4 ? `…${s.slice(-4)}` : "…";
 }
 
 /**
@@ -146,11 +146,11 @@ export function maskIdentifier(id: unknown): string {
  * and VINs, and collapses whitespace so Homebridge logs stay concise and single-line.
  */
 export function formatLogError(err: unknown): string {
-  const raw = extractErrorText(err) ?? 'Unknown error';
+  const raw = extractErrorText(err) ?? "Unknown error";
 
   let msg = raw;
-  let endpoint = '';
-  const reqIdx = msg.indexOf('RequestInfo(');
+  let endpoint = "";
+  const reqIdx = msg.indexOf("RequestInfo(");
   if (reqIdx !== -1) {
     const urlMatch = msg.slice(reqIdx).match(/url=URL\('https?:\/\/[^/]+([^']*)'\)/);
     if (urlMatch?.[1]) {
@@ -168,23 +168,23 @@ export function formatLogError(err: unknown): string {
   if (/<!DOCTYPE|<html/i.test(msg)) {
     const h1Match = msg.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
     const titleMatch = msg.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const summary = stripHtmlMarkup(h1Match?.[1] || titleMatch?.[1] || '')
-      .replace(/\s+/g, ' ')
+    const summary = stripHtmlMarkup(h1Match?.[1] || titleMatch?.[1] || "")
+      .replaceAll(/\s+/g, " ")
       .trim();
-    const prefix = stripHtmlMarkup(msg.split(/<!DOCTYPE|<html/i)[0] ?? '')
-      .replace(/\s+/g, ' ')
+    const prefix = stripHtmlMarkup(msg.split(/<!DOCTYPE|<html/i)[0] ?? "")
+      .replaceAll(/\s+/g, " ")
       .trim()
-      .replace(/:+$/, '');
+      .replace(/:+$/, "");
     if (summary) {
       msg = prefix ? `${prefix} (${summary})` : summary;
     } else {
-      msg = prefix ? `${prefix} (HTML error response)` : 'HTML error response';
+      msg = prefix ? `${prefix} (HTML error response)` : "HTML error response";
     }
   } else if (/<[a-z!/][^>]*>/i.test(msg)) {
     msg = stripHtmlMarkup(msg);
   }
 
-  msg = msg.replace(/\s+/g, ' ').trim().replace(/:+$/, '');
+  msg = msg.replaceAll(/\s+/g, " ").trim().replace(/:+$/, "");
   if (endpoint && !msg.includes(endpoint)) {
     msg = `${msg} [${endpoint}]`;
   }
@@ -192,33 +192,33 @@ export function formatLogError(err: unknown): string {
   if (msg.length > 220) {
     msg = `${msg.slice(0, 217)}...`;
   }
-  return msg || 'Unknown error';
+  return msg || "Unknown error";
 }
 
 export type SubaruRemoteCommand =
-  | 'lock'
-  | 'unlock'
-  | 'remote_start'
-  | 'remote_stop'
-  | 'horn'
-  | 'horn_stop'
-  | 'lights'
-  | 'lights_stop'
-  | 'charge_start'
-  | 'update'
-  | 'fetch';
+  | "lock"
+  | "unlock"
+  | "remote_start"
+  | "remote_stop"
+  | "horn"
+  | "horn_stop"
+  | "lights"
+  | "lights_stop"
+  | "charge_start"
+  | "update"
+  | "fetch";
 
 export interface SubaruLinkConfig extends PlatformConfig {
   name: string;
   username?: string;
   password?: string;
   pin?: string;
-  country?: 'USA' | 'CAN';
+  country?: "USA" | "CAN";
   deviceId?: number;
   deviceName?: string;
   vin?: string;
   defaultPreset?: string;
-  additionalPresets?: string[];
+  additionalPresets?: Array<string>;
   engineRunDurationMinutes?: number;
   useStatelessButtons?: boolean;
   /** Seconds to wait after one remote command finishes before sending the next (default 2). */
@@ -228,7 +228,7 @@ export interface SubaruLinkConfig extends PlatformConfig {
    * fired together can be ordered by priority (default 500).
    */
   commandBatchWindowMs?: number;
-  unlockMode?: 'ALL_DOORS' | 'DRIVERS_DOOR' | 'TAILGATE_DOOR';
+  unlockMode?: "ALL_DOORS" | "DRIVERS_DOOR" | "TAILGATE_DOOR";
   exposeTailgateUnlockSwitch?: boolean;
   exposeHornSwitch?: boolean;
   exposeLightsSwitch?: boolean;
@@ -253,7 +253,13 @@ export interface DiscoveredVehicle {
   has_subscription: boolean;
   has_tpms: boolean;
   has_sunroof?: boolean;
-  climate_presets: string[];
+  climate_presets: Array<string>;
+}
+
+export interface SubaruCommandArgs {
+  pin?: string;
+  door?: string;
+  preset?: string;
 }
 
 export interface VehicleTelemetry {
@@ -271,6 +277,6 @@ export interface VehicleTelemetry {
   doors: Record<string, string>;
   windows: Record<string, string>;
   locks?: Record<string, string>;
-  climate_presets?: string[];
-  raw: Record<string, unknown>;
+  climate_presets?: Array<string>;
+  raw: Record<string, never>;
 }

@@ -7,8 +7,10 @@ pnpm run fmt            # Format repository with Oxfmt
 pnpm run fmt:check      # Check formatting with Oxfmt
 pnpm run typecheck      # tsc --noEmit
 pnpm run lint           # Type-aware Oxlint across src/ and scripts/
+pnpm run knip           # Check unused exports, files, and dependencies
 pnpm run build          # Compile src/ to dist/
 pnpm test               # Offline smoke, integration & Homebridge verification suite
+pnpm run validate       # Full local verification (fmt:check, typecheck, lint, knip, build, test)
 pnpm run test:2fa-live  # Interactive live 2FA test against MySubaru
 ```
 

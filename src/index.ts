@@ -1,6 +1,7 @@
-import { API } from 'homebridge';
-import { PLATFORM_NAME, PLUGIN_NAME } from './settings';
-import { SubaruLinkPlatform } from './platform';
+import type { API } from "homebridge";
+
+import { SubaruLinkPlatform } from "./platform";
+import { PLATFORM_NAME, PLUGIN_NAME } from "./settings";
 
 /**
  * Registers the SubaruLink dynamic platform with Homebridge.

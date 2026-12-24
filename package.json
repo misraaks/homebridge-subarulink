@@ -41,9 +41,11 @@
     "clean": "node -e \"fs.rmSync('./dist', { recursive: true, force: true })\"",
     "build": "pnpm run clean && tsc",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint --type-aware",
+    "lint": "oxlint --type-aware --deny-warnings",
+    "knip": "knip",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
+    "validate": "pnpm run fmt:check && pnpm run typecheck && pnpm run lint && pnpm run knip && pnpm run build && pnpm test",
     "prepack": "pnpm run build",
     "watch": "tsc --watch",
     "auth": "node scripts/interactive-auth.mjs",
@@ -51,8 +53,10 @@
     "test:2fa-live": "node scripts/test-2fa-live.mjs"
   },
   "devDependencies": {
+    "@cloudflare/oxlint-config": "^0.3.0",
     "@types/node": "^26.6.12",
     "homebridge": "^2.6.0",
+    "knip": "^6.57.0",
     "oxfmt": "^0.83.0",
     "oxlint": "^1.98.0",
     "oxlint-tsgolint": "^7.1.2000",

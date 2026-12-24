@@ -1,16 +1,13 @@
-import { CharacteristicValue, PlatformAccessory, Service, WithUUID } from 'homebridge';
-import { IntentOutcome, IntentRunner } from './intentRunner';
-import { SubaruLinkPlatform } from './platform';
-import {
-  DiscoveredVehicle,
-  formatLogError,
-  parseBoundedNumber,
-  sanitizeHapName,
-  SubaruRemoteCommand,
-} from './settings';
+import type { CharacteristicValue, PlatformAccessory, Service, WithUUID } from "homebridge";
 
-type LockIntent = 'lock' | 'unlock';
-type EngineIntent = { kind: 'start'; preset: string } | { kind: 'stop' };
+import type { IntentOutcome } from "./intentRunner";
+import { IntentRunner } from "./intentRunner";
+import type { SubaruLinkPlatform } from "./platform";
+import type { DiscoveredVehicle, SubaruCommandArgs, SubaruRemoteCommand } from "./settings";
+import { formatLogError, parseBoundedNumber, sanitizeHapName } from "./settings";
+
+type LockIntent = "lock" | "unlock";
+type EngineIntent = { kind: "start"; preset: string } | { kind: "stop" };
 
 /** Momentary buttons flip back to Off after this delay. */
 const MOMENTARY_RESET_MS = 1000;
@@ -25,20 +22,20 @@ const COMMAND_PRIORITY: Partial<Record<SubaruRemoteCommand, number>> = {
 };
 
 const DOOR_SENSOR_DEFS = [
-  { key: 'front_left_door', label: 'Front Left Door' },
-  { key: 'front_right_door', label: 'Front Right Door' },
-  { key: 'rear_left_door', label: 'Rear Left Door' },
-  { key: 'rear_right_door', label: 'Rear Right Door' },
-  { key: 'boot', label: 'Trunk / Tailgate' },
-  { key: 'hood', label: 'Engine Hood' },
+  { key: "front_left_door", label: "Front Left Door" },
+  { key: "front_right_door", label: "Front Right Door" },
+  { key: "rear_left_door", label: "Rear Left Door" },
+  { key: "rear_right_door", label: "Rear Right Door" },
+  { key: "boot", label: "Trunk / Tailgate" },
+  { key: "hood", label: "Engine Hood" },
 ] as const;
 
 const WINDOW_SENSOR_LABELS: Record<string, string> = {
-  front_left_window: 'Front Left Window',
-  front_right_window: 'Front Right Window',
-  rear_left_window: 'Rear Left Window',
-  rear_right_window: 'Rear Right Window',
-  sunroof: 'Sunroof',
+  front_left_window: "Front Left Window",
+  front_right_window: "Front Right Window",
+  rear_left_window: "Rear Left Window",
+  rear_right_window: "Rear Right Window",
+  sunroof: "Sunroof",
 };
 
 /**
@@ -124,9 +121,9 @@ export class SubaruVehicleAccessory {
 
     this.lockRunner = new IntentRunner<LockIntent>({
       execute: (intent) =>
-        intent === 'lock'
-          ? this.sendSimpleCommand('lock')
-          : this.sendSimpleCommand('unlock', { door: this.unlockMode() }),
+        intent === "lock"
+          ? this.sendSimpleCommand("lock")
+          : this.sendSimpleCommand("unlock", { door: this.unlockMode() }),
       onSuccess: (intent) => this.onLockSucceeded(intent),
       onFailure: (intent, err) => this.onLockFailed(intent, err),
       onCallbackError,
@@ -134,23 +131,23 @@ export class SubaruVehicleAccessory {
 
     this.engineRunner = new IntentRunner<EngineIntent>({
       execute: (intent) =>
-        intent.kind === 'start'
-          ? this.sendSimpleCommand('remote_start', { preset: intent.preset })
-          : this.sendSimpleCommand('remote_stop'),
+        intent.kind === "start"
+          ? this.sendSimpleCommand("remote_start", { preset: intent.preset })
+          : this.sendSimpleCommand("remote_stop"),
       onSuccess: (intent) => this.onEngineSucceeded(intent),
       onFailure: (intent, err) => this.onEngineFailed(intent, err),
       isSame: (a, b) =>
-        (a.kind === 'stop' && b.kind === 'stop') ||
-        (a.kind === 'start' && b.kind === 'start' && a.preset === b.preset),
+        (a.kind === "stop" && b.kind === "stop") ||
+        (a.kind === "start" && b.kind === "start" && a.preset === b.preset),
       onCallbackError,
     });
 
     this.lightsRunner = new IntentRunner<boolean>({
-      execute: (on) => this.sendSimpleCommand(on ? 'lights' : 'lights_stop'),
+      execute: (on) => this.sendSimpleCommand(on ? "lights" : "lights_stop"),
       onSuccess: (on) => this.onLightsSucceeded(on),
       onFailure: (on, err) => {
         this.platform.log.error(
-          `[${this.vehicle.name}] ${on ? 'lights' : 'lights_stop'} command failed: ${formatLogError(err)}`,
+          `[${this.vehicle.name}] ${on ? "lights" : "lights_stop"} command failed: ${formatLogError(err)}`,
         );
         this.lightsSwitch?.updateCharacteristic(Characteristic.On, this.lightsDisplayState());
       },
@@ -158,11 +155,11 @@ export class SubaruVehicleAccessory {
     });
 
     this.hornRunner = new IntentRunner<boolean>({
-      execute: (on) => this.sendSimpleCommand(on ? 'horn' : 'horn_stop'),
+      execute: (on) => this.sendSimpleCommand(on ? "horn" : "horn_stop"),
       onSuccess: (on) => this.onHornSucceeded(on),
       onFailure: (on, err) => {
         this.platform.log.error(
-          `[${this.vehicle.name}] ${on ? 'horn' : 'horn_stop'} command failed: ${formatLogError(err)}`,
+          `[${this.vehicle.name}] ${on ? "horn" : "horn_stop"} command failed: ${formatLogError(err)}`,
         );
         this.hornSwitch?.updateCharacteristic(Characteristic.On, this.hornDisplayState());
       },
@@ -170,7 +167,7 @@ export class SubaruVehicleAccessory {
     });
 
     this.tailgateRunner = new IntentRunner<true>({
-      execute: () => this.sendSimpleCommand('unlock', { door: 'TAILGATE_DOOR' }),
+      execute: () => this.sendSimpleCommand("unlock", { door: "TAILGATE_DOOR" }),
       onSuccess: () => {
         this.platform.log.info(`[${this.vehicle.name}] Tailgate unlocked.`);
         if (this.statelessButtons || !this.lockService) {
@@ -198,7 +195,7 @@ export class SubaruVehicleAccessory {
     });
 
     this.evChargeRunner = new IntentRunner<true>({
-      execute: () => this.sendSimpleCommand('charge_start'),
+      execute: () => this.sendSimpleCommand("charge_start"),
       onSuccess: () => this.platform.log.info(`[${this.vehicle.name}] EV charging started.`),
       onFailure: (_i, err) =>
         this.platform.log.error(
@@ -222,8 +219,8 @@ export class SubaruVehicleAccessory {
     // 1. Accessory Information
     this.accessory
       .getService(Service.AccessoryInformation)
-      ?.setCharacteristic(Characteristic.Name, sanitizeHapName(this.vehicle.name, 'Subaru'))
-      .setCharacteristic(Characteristic.Manufacturer, 'Subaru')
+      ?.setCharacteristic(Characteristic.Name, sanitizeHapName(this.vehicle.name, "Subaru"))
+      .setCharacteristic(Characteristic.Manufacturer, "Subaru")
       .setCharacteristic(
         Characteristic.Model,
         `${this.vehicle.model_year} ${this.vehicle.model_name}`,
@@ -243,43 +240,43 @@ export class SubaruVehicleAccessory {
         this.lockButton = this.getOrAddService(
           Service.Switch,
           `${this.vehicle.name} Lock Doors`,
-          'button-lock',
+          "button-lock",
         );
         this.lockButton
           .updateCharacteristic(Characteristic.On, false)
           .getCharacteristic(Characteristic.On)
           .onGet(() => false)
           .onSet((val) =>
-            this.pressButton(val, this.lockButton, 'lock', () => this.lockRunner.request('lock')),
+            this.pressButton(val, this.lockButton, "lock", () => this.lockRunner.request("lock")),
           );
 
         this.unlockButton = this.getOrAddService(
           Service.Switch,
           `${this.vehicle.name} Unlock Doors`,
-          'button-unlock',
+          "button-unlock",
         );
         this.unlockButton
           .updateCharacteristic(Characteristic.On, false)
           .getCharacteristic(Characteristic.On)
           .onGet(() => false)
           .onSet((val) =>
-            this.pressButton(val, this.unlockButton, 'unlock', () =>
-              this.lockRunner.request('unlock'),
+            this.pressButton(val, this.unlockButton, "unlock", () =>
+              this.lockRunner.request("unlock"),
             ),
           );
       } else {
-        this.removeServiceIfPresent(Service.Switch, 'button-lock');
-        this.removeServiceIfPresent(Service.Switch, 'button-unlock');
+        this.removeServiceIfPresent(Service.Switch, "button-lock");
+        this.removeServiceIfPresent(Service.Switch, "button-unlock");
       }
     } else {
-      this.removeServiceIfPresent(Service.Switch, 'button-lock');
-      this.removeServiceIfPresent(Service.Switch, 'button-unlock');
+      this.removeServiceIfPresent(Service.Switch, "button-lock");
+      this.removeServiceIfPresent(Service.Switch, "button-unlock");
       if (this.vehicle.has_remote) {
         const lockName = sanitizeHapName(`${this.vehicle.name} Doors`);
         this.lockService =
-          this.accessory.getServiceById(Service.LockMechanism, 'lock-doors') ||
+          this.accessory.getServiceById(Service.LockMechanism, "lock-doors") ||
           this.accessory.getService(Service.LockMechanism) ||
-          this.accessory.addService(Service.LockMechanism, lockName, 'lock-doors');
+          this.accessory.addService(Service.LockMechanism, lockName, "lock-doors");
 
         this.configureServiceName(this.lockService, lockName);
 
@@ -306,14 +303,14 @@ export class SubaruVehicleAccessory {
     const activePresetSubtypes = new Set<string>();
     if (this.vehicle.has_res || this.vehicle.is_ev) {
       const defaultPreset =
-        (this.platform.config.defaultPreset || 'Full Heat').trim() || 'Full Heat';
+        (this.platform.config.defaultPreset || "Full Heat").trim() || "Full Heat";
       const primaryName = sanitizeHapName(`${this.vehicle.name} Remote Start - ${defaultPreset}`);
-      activePresetSubtypes.add('remote-start-primary');
+      activePresetSubtypes.add("remote-start-primary");
 
       const primarySwitch = this.getOrAddService(
         Service.Switch,
         primaryName,
-        'remote-start-primary',
+        "remote-start-primary",
       );
       this.primaryResSwitch = primarySwitch;
       if (this.statelessButtons) {
@@ -326,19 +323,19 @@ export class SubaruVehicleAccessory {
         this.stopEngineButton = this.getOrAddService(
           Service.Switch,
           `${this.vehicle.name} Stop Engine`,
-          'button-remote-stop',
+          "button-remote-stop",
         );
         this.stopEngineButton
           .updateCharacteristic(Characteristic.On, false)
           .getCharacteristic(Characteristic.On)
           .onGet(() => false)
           .onSet((val) =>
-            this.pressButton(val, this.stopEngineButton, 'remote stop', () =>
-              this.engineRunner.request({ kind: 'stop' }),
+            this.pressButton(val, this.stopEngineButton, "remote stop", () =>
+              this.engineRunner.request({ kind: "stop" }),
             ),
           );
       } else {
-        this.removeServiceIfPresent(Service.Switch, 'button-remote-stop');
+        this.removeServiceIfPresent(Service.Switch, "button-remote-stop");
         this.primaryResSwitch
           .updateCharacteristic(Characteristic.On, false)
           .getCharacteristic(Characteristic.On)
@@ -351,7 +348,7 @@ export class SubaruVehicleAccessory {
         ? this.platform.config.additionalPresets
         : [];
       for (const preset of extraPresets) {
-        if (typeof preset !== 'string') {
+        if (typeof preset !== "string") {
           continue;
         }
         const cleanPreset = preset.trim();
@@ -360,9 +357,9 @@ export class SubaruVehicleAccessory {
         }
         const slug = cleanPreset
           .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-+|-+$/g, '');
-        if (!slug || slug === 'primary') {
+          .replaceAll(/[^a-z0-9]+/g, "-")
+          .replaceAll(/^-+|-+$/g, "");
+        if (!slug || slug === "primary") {
           continue;
         }
         const subType = `remote-start-${slug}`;
@@ -390,14 +387,14 @@ export class SubaruVehicleAccessory {
         this.presetSwitches.set(cleanPreset, svc);
       }
     } else {
-      this.removeServiceIfPresent(Service.Switch, 'button-remote-stop');
+      this.removeServiceIfPresent(Service.Switch, "button-remote-stop");
     }
 
     // Prune any stale cached remote-start switches no longer configured
     for (const svc of this.accessory.services.slice()) {
       if (
         svc.UUID === Service.Switch.UUID &&
-        svc.subtype?.startsWith('remote-start-') &&
+        svc.subtype?.startsWith("remote-start-") &&
         !activePresetSubtypes.has(svc.subtype)
       ) {
         this.accessory.removeService(svc);
@@ -407,59 +404,59 @@ export class SubaruVehicleAccessory {
     // 4. Optional Tailgate Unlock Momentary Switch
     if (this.vehicle.has_remote && this.platform.config.exposeTailgateUnlockSwitch) {
       const name = `${this.vehicle.name} Unlock Tailgate`;
-      this.tailgateSwitch = this.getOrAddService(Service.Switch, name, 'unlock-tailgate');
+      this.tailgateSwitch = this.getOrAddService(Service.Switch, name, "unlock-tailgate");
       this.tailgateSwitch
         .updateCharacteristic(Characteristic.On, false)
         .getCharacteristic(Characteristic.On)
         .onGet(() => false)
         .onSet(this.handleTailgateUnlock.bind(this));
     } else {
-      this.removeServiceIfPresent(Service.Switch, 'unlock-tailgate');
+      this.removeServiceIfPresent(Service.Switch, "unlock-tailgate");
     }
 
     // 5. Optional Hazard Lights Switch
     if (this.vehicle.has_remote && (this.platform.config.exposeLightsSwitch ?? true)) {
       const name = `${this.vehicle.name} Flash Lights`;
-      this.lightsSwitch = this.getOrAddService(Service.Switch, name, 'flash-lights');
+      this.lightsSwitch = this.getOrAddService(Service.Switch, name, "flash-lights");
       this.lightsSwitch
         .updateCharacteristic(Characteristic.On, this.lightsDisplayState())
         .getCharacteristic(Characteristic.On)
         .onGet(() => this.lightsDisplayState())
         .onSet(this.handleLightsSet.bind(this));
     } else {
-      this.removeServiceIfPresent(Service.Switch, 'flash-lights');
+      this.removeServiceIfPresent(Service.Switch, "flash-lights");
     }
 
     // 6. Optional Panic Horn Switch
     if (this.vehicle.has_remote && this.platform.config.exposeHornSwitch) {
       const name = `${this.vehicle.name} Horn`;
-      this.hornSwitch = this.getOrAddService(Service.Switch, name, 'panic-horn');
+      this.hornSwitch = this.getOrAddService(Service.Switch, name, "panic-horn");
       this.hornSwitch
         .updateCharacteristic(Characteristic.On, this.hornDisplayState())
         .getCharacteristic(Characteristic.On)
         .onGet(() => this.hornDisplayState())
         .onSet(this.handleHornSet.bind(this));
     } else {
-      this.removeServiceIfPresent(Service.Switch, 'panic-horn');
+      this.removeServiceIfPresent(Service.Switch, "panic-horn");
     }
 
     // 7. Optional Force Wake / Poll Switch
     if (this.vehicle.has_remote && (this.platform.config.exposeLocateSwitch ?? true)) {
       const name = `${this.vehicle.name} Refresh Vehicle Status`;
-      this.locateSwitch = this.getOrAddService(Service.Switch, name, 'force-wake-poll');
+      this.locateSwitch = this.getOrAddService(Service.Switch, name, "force-wake-poll");
       this.locateSwitch
         .updateCharacteristic(Characteristic.On, false)
         .getCharacteristic(Characteristic.On)
         .onGet(() => false)
         .onSet(this.handleForceWakePoll.bind(this));
     } else {
-      this.removeServiceIfPresent(Service.Switch, 'force-wake-poll');
+      this.removeServiceIfPresent(Service.Switch, "force-wake-poll");
     }
 
     // 8. PHEV / EV Charge Start Switch & Battery Level Service
     if (this.vehicle.is_ev) {
       const chargeName = `${this.vehicle.name} EV Charge`;
-      this.evChargeSwitch = this.getOrAddService(Service.Switch, chargeName, 'ev-charge-start');
+      this.evChargeSwitch = this.getOrAddService(Service.Switch, chargeName, "ev-charge-start");
       this.evChargeSwitch
         .updateCharacteristic(Characteristic.On, false)
         .getCharacteristic(Characteristic.On)
@@ -467,10 +464,10 @@ export class SubaruVehicleAccessory {
         .onSet(this.handleEvChargeStart.bind(this));
 
       const batName = `${this.vehicle.name} EV Battery`;
-      this.evBatteryService = this.getOrAddService(Service.Battery, batName, 'ev-battery');
+      this.evBatteryService = this.getOrAddService(Service.Battery, batName, "ev-battery");
     } else {
-      this.removeServiceIfPresent(Service.Switch, 'ev-charge-start');
-      this.removeServiceIfPresent(Service.Battery, 'ev-battery');
+      this.removeServiceIfPresent(Service.Switch, "ev-charge-start");
+      this.removeServiceIfPresent(Service.Battery, "ev-battery");
     }
 
     // 9. Door, Boot, Hood & Window Contact Sensors
@@ -492,14 +489,14 @@ export class SubaruVehicleAccessory {
       }
     } else {
       for (const svc of this.accessory.services.slice()) {
-        if (svc.UUID === Service.ContactSensor.UUID && svc.subtype?.startsWith('sensor-')) {
+        if (svc.UUID === Service.ContactSensor.UUID && svc.subtype?.startsWith("sensor-")) {
           this.accessory.removeService(svc);
         }
       }
     }
 
     // Restore cached Exterior Temperature Sensor if present
-    const existingTemp = this.accessory.getServiceById(Service.TemperatureSensor, 'ext-temp');
+    const existingTemp = this.accessory.getServiceById(Service.TemperatureSensor, "ext-temp");
     if (existingTemp) {
       this.configureServiceName(existingTemp, `${this.vehicle.name} Exterior Temp`);
       this.tempSensorService = existingTemp;
@@ -572,11 +569,11 @@ export class SubaruVehicleAccessory {
    */
   private async sendSimpleCommand(
     command: SubaruRemoteCommand,
-    args: Record<string, unknown> = {},
+    args: SubaruCommandArgs = {},
   ): Promise<void> {
     const bridge = this.platform.bridge;
     if (!bridge) {
-      throw new Error('MySubaru client is not initialized');
+      throw new Error("MySubaru client is not initialized");
     }
     const label = `[${this.vehicle.name}] ${command}`;
     const ok = await this.platform.commandQueue.run(
@@ -593,11 +590,11 @@ export class SubaruVehicleAccessory {
   }
 
   private logOutcome(outcome: IntentOutcome, label: string): void {
-    if (outcome === 'duplicate') {
+    if (outcome === "duplicate") {
       this.platform.log.info(
         `[${this.vehicle.name}] Ignoring repeated ${label} request; one is already in progress.`,
       );
-    } else if (outcome === 'queued') {
+    } else if (outcome === "queued") {
       this.platform.log.info(
         `[${this.vehicle.name}] ${label} queued; it will run when the current command finishes.`,
       );
@@ -605,7 +602,7 @@ export class SubaruVehicleAccessory {
   }
 
   private unlockMode(): string {
-    return this.platform.config.unlockMode || 'ALL_DOORS';
+    return this.platform.config.unlockMode || "ALL_DOORS";
   }
 
   // ---- Door lock ---------------------------------------------------------
@@ -617,15 +614,15 @@ export class SubaruVehicleAccessory {
     this.lockStateVersion++;
     this.lockTargetState = target;
     const intent: LockIntent =
-      target === Characteristic.LockTargetState.SECURED ? 'lock' : 'unlock';
+      target === Characteristic.LockTargetState.SECURED ? "lock" : "unlock";
     this.logOutcome(this.lockRunner.request(intent), intent);
   }
 
   private onLockSucceeded(intent: LockIntent): void {
-    const secured = intent === 'lock';
-    const mode = secured ? '' : ` (${this.unlockMode()})`;
+    const secured = intent === "lock";
+    const mode = secured ? "" : ` (${this.unlockMode()})`;
     this.platform.log.info(
-      `[${this.vehicle.name}] Vehicle ${secured ? 'locked' : 'unlocked'}${mode}.`,
+      `[${this.vehicle.name}] Vehicle ${secured ? "locked" : "unlocked"}${mode}.`,
     );
     if (this.statelessButtons || !this.lockService) {
       return;
@@ -645,7 +642,7 @@ export class SubaruVehicleAccessory {
   }
 
   private onLockFailed(intent: LockIntent, err: unknown): void {
-    const label = intent === 'lock' ? 'Lock' : 'Unlock';
+    const label = intent === "lock" ? "Lock" : "Unlock";
     this.platform.log.error(
       `[${this.vehicle.name}] ${label} command failed: ${formatLogError(err)}`,
     );
@@ -660,9 +657,9 @@ export class SubaruVehicleAccessory {
         : Characteristic.LockTargetState.SECURED;
     this.lockService.updateCharacteristic(Characteristic.LockTargetState, this.lockTargetState);
     // The car may still have acted (e.g. MySubaru timed out confirming), so resync from telemetry.
-    this.refreshTelemetry({ force: true }).catch((err: unknown) => {
+    this.refreshTelemetry({ force: true }).catch((error: unknown) => {
       this.platform.log.debug(
-        `[${this.vehicle.name}] Post-failure telemetry resync error: ${formatLogError(err)}`,
+        `[${this.vehicle.name}] Post-failure telemetry resync error: ${formatLogError(error)}`,
       );
     });
   }
@@ -688,7 +685,7 @@ export class SubaruVehicleAccessory {
         return;
       }
       this.logOutcome(
-        this.engineRunner.request({ kind: 'start', preset: presetName }),
+        this.engineRunner.request({ kind: "start", preset: presetName }),
         `remote start (${presetName})`,
       );
       this.syncRemoteStartSwitches();
@@ -702,7 +699,7 @@ export class SubaruVehicleAccessory {
       }
       this.pendingStopTimer = setTimeout(() => {
         this.pendingStopTimer = undefined;
-        this.logOutcome(this.engineRunner.request({ kind: 'stop' }), 'remote stop');
+        this.logOutcome(this.engineRunner.request({ kind: "stop" }), "remote stop");
         this.syncRemoteStartSwitches();
       }, stopDebounceMs);
       this.pendingStopTimer.unref?.();
@@ -710,14 +707,14 @@ export class SubaruVehicleAccessory {
       return;
     }
 
-    this.logOutcome(this.engineRunner.request({ kind: 'stop' }), 'remote stop');
+    this.logOutcome(this.engineRunner.request({ kind: "stop" }), "remote stop");
     this.syncRemoteStartSwitches();
   }
 
   private onEngineSucceeded(intent: EngineIntent): void {
     if (this.statelessButtons) {
       this.platform.log.info(
-        intent.kind === 'start'
+        intent.kind === "start"
           ? `[${this.vehicle.name}] Remote start (${intent.preset}) confirmed.`
           : `[${this.vehicle.name}] Engine stopped.`,
       );
@@ -727,7 +724,7 @@ export class SubaruVehicleAccessory {
       clearTimeout(this.engineTimer);
       this.engineTimer = undefined;
     }
-    if (intent.kind === 'stop') {
+    if (intent.kind === "stop") {
       this.engineRunning = false;
       this.activePreset = null;
       this.platform.log.info(`[${this.vehicle.name}] Engine stopped.`);
@@ -784,7 +781,7 @@ export class SubaruVehicleAccessory {
   }
 
   private onEngineFailed(intent: EngineIntent, err: unknown): void {
-    const label = intent.kind === 'start' ? `Remote start (${intent.preset})` : 'Remote stop';
+    const label = intent.kind === "start" ? `Remote start (${intent.preset})` : "Remote stop";
     this.platform.log.error(`[${this.vehicle.name}] ${label} failed: ${formatLogError(err)}`);
     if (!this.statelessButtons) {
       this.syncRemoteStartSwitches();
@@ -798,14 +795,14 @@ export class SubaruVehicleAccessory {
     }
     const latest = this.engineRunner.latest;
     if (latest) {
-      return latest.kind === 'start' && latest.preset === preset;
+      return latest.kind === "start" && latest.preset === preset;
     }
     return this.engineRunning && this.activePreset === preset;
   }
 
   private syncRemoteStartSwitches(): void {
     const { Characteristic } = this.platform;
-    const defaultPreset = (this.platform.config.defaultPreset || 'Full Heat').trim() || 'Full Heat';
+    const defaultPreset = (this.platform.config.defaultPreset || "Full Heat").trim() || "Full Heat";
 
     this.primaryResSwitch?.updateCharacteristic(Characteristic.On, this.isPresetOn(defaultPreset));
 
@@ -848,19 +845,19 @@ export class SubaruVehicleAccessory {
 
   private pressStart(value: CharacteristicValue, service: Service, preset: string): void {
     this.pressButton(value, service, `remote start (${preset})`, () =>
-      this.engineRunner.request({ kind: 'start', preset }),
+      this.engineRunner.request({ kind: "start", preset }),
     );
   }
 
   private handleTailgateUnlock(value: CharacteristicValue): void {
-    this.pressButton(value, this.tailgateSwitch, 'tailgate unlock', () =>
+    this.pressButton(value, this.tailgateSwitch, "tailgate unlock", () =>
       this.tailgateRunner.request(true),
     );
   }
 
   public requestWake(): IntentOutcome {
     const outcome = this.wakeRunner.request(true);
-    if (outcome === 'started') {
+    if (outcome === "started") {
       this.platform.log.info(
         `[${this.vehicle.name}] Waking vehicle telematics module to pull fresh sensor status...`,
       );
@@ -873,11 +870,11 @@ export class SubaruVehicleAccessory {
   }
 
   private handleForceWakePoll(value: CharacteristicValue): void {
-    this.pressButton(value, this.locateSwitch, 'vehicle wake/poll', () => this.requestWake());
+    this.pressButton(value, this.locateSwitch, "vehicle wake/poll", () => this.requestWake());
   }
 
   private handleEvChargeStart(value: CharacteristicValue): void {
-    this.pressButton(value, this.evChargeSwitch, 'EV charge start', () =>
+    this.pressButton(value, this.evChargeSwitch, "EV charge start", () =>
       this.evChargeRunner.request(true),
     );
   }
@@ -889,7 +886,7 @@ export class SubaruVehicleAccessory {
     if (!on && !this.lightsDisplayState()) {
       return;
     }
-    this.logOutcome(this.lightsRunner.request(on), on ? 'flash lights' : 'stop lights');
+    this.logOutcome(this.lightsRunner.request(on), on ? "flash lights" : "stop lights");
   }
 
   private lightsDisplayState(): boolean {
@@ -909,10 +906,10 @@ export class SubaruVehicleAccessory {
           this.platform.Characteristic.On,
           this.lightsDisplayState(),
         );
-      }, 15000);
+      }, 15_000);
       this.lightsTimer.unref?.();
     }
-    this.platform.log.info(`[${this.vehicle.name}] Lights ${on ? 'flashing' : 'stopped'}.`);
+    this.platform.log.info(`[${this.vehicle.name}] Lights ${on ? "flashing" : "stopped"}.`);
     this.lightsSwitch?.updateCharacteristic(
       this.platform.Characteristic.On,
       this.lightsDisplayState(),
@@ -924,7 +921,7 @@ export class SubaruVehicleAccessory {
     if (!on && !this.hornDisplayState()) {
       return;
     }
-    this.logOutcome(this.hornRunner.request(on), on ? 'horn' : 'stop horn');
+    this.logOutcome(this.hornRunner.request(on), on ? "horn" : "stop horn");
   }
 
   private onHornSucceeded(on: boolean): void {
@@ -940,10 +937,10 @@ export class SubaruVehicleAccessory {
           this.platform.Characteristic.On,
           this.hornDisplayState(),
         );
-      }, 30000);
+      }, 30_000);
       this.hornTimer.unref?.();
     }
-    this.platform.log.info(`[${this.vehicle.name}] Horn ${on ? 'started' : 'stopped'}.`);
+    this.platform.log.info(`[${this.vehicle.name}] Horn ${on ? "started" : "stopped"}.`);
     this.hornSwitch?.updateCharacteristic(this.platform.Characteristic.On, this.hornDisplayState());
   }
 
@@ -998,12 +995,12 @@ export class SubaruVehicleAccessory {
           if (!svc || !doorStatus) {
             continue;
           }
-          if (doorStatus === 'OPEN') {
+          if (doorStatus === "OPEN") {
             svc.updateCharacteristic(
               Characteristic.ContactSensorState,
               Characteristic.ContactSensorState.CONTACT_NOT_DETECTED,
             );
-          } else if (doorStatus === 'CLOSED' || doorStatus === 'CLOSE') {
+          } else if (doorStatus === "CLOSED" || doorStatus === "CLOSE") {
             svc.updateCharacteristic(
               Characteristic.ContactSensorState,
               Characteristic.ContactSensorState.CONTACT_DETECTED,
@@ -1024,7 +1021,7 @@ export class SubaruVehicleAccessory {
             svc = this.getOrAddService(Service.ContactSensor, sensorName, subType);
             this.contactSensors.set(winKey, svc);
           }
-          const isClosed = winStatus === 'CLOSE' || winStatus === 'CLOSED';
+          const isClosed = winStatus === "CLOSE" || winStatus === "CLOSED";
           svc.updateCharacteristic(
             Characteristic.ContactSensorState,
             isClosed
@@ -1043,9 +1040,9 @@ export class SubaruVehicleAccessory {
       ) {
         const lockValues = Object.values(telemetry.locks)
           .map((v) => v.toUpperCase())
-          .filter((v) => v === 'LOCKED' || v === 'UNLOCKED');
+          .filter((v) => v === "LOCKED" || v === "UNLOCKED");
         if (lockValues.length > 0) {
-          const anyUnlocked = lockValues.includes('UNLOCKED');
+          const anyUnlocked = lockValues.includes("UNLOCKED");
           this.lockCurrentState = anyUnlocked
             ? Characteristic.LockCurrentState.UNSECURED
             : Characteristic.LockCurrentState.SECURED;
@@ -1064,14 +1061,14 @@ export class SubaruVehicleAccessory {
       }
 
       // 4. Update Exterior Temperature Sensor if reported (strictly °C within HAP bounds [-270, 100])
-      if (typeof telemetry.external_temp === 'number' && Number.isFinite(telemetry.external_temp)) {
+      if (typeof telemetry.external_temp === "number" && Number.isFinite(telemetry.external_temp)) {
         const clampedTempC = Math.max(-270, Math.min(100, telemetry.external_temp));
         if (!this.tempSensorService) {
           const tempName = `${this.vehicle.name} Exterior Temp`;
           this.tempSensorService = this.getOrAddService(
             Service.TemperatureSensor,
             tempName,
-            'ext-temp',
+            "ext-temp",
           );
         }
         this.tempSensorService.updateCharacteristic(
@@ -1083,7 +1080,7 @@ export class SubaruVehicleAccessory {
       // 5. Update EV Battery Service if vehicle is EV/PHEV
       if (
         this.evBatteryService &&
-        typeof telemetry.ev_charge_percent === 'number' &&
+        typeof telemetry.ev_charge_percent === "number" &&
         Number.isFinite(telemetry.ev_charge_percent)
       ) {
         const level = Math.max(0, Math.min(100, Math.round(telemetry.ev_charge_percent)));
@@ -1094,7 +1091,7 @@ export class SubaruVehicleAccessory {
             ? Characteristic.StatusLowBattery.BATTERY_LEVEL_LOW
             : Characteristic.StatusLowBattery.BATTERY_LEVEL_NORMAL,
         );
-        const isCharging = String(telemetry.ev_charger_state || '').toUpperCase() === 'CHARGING';
+        const isCharging = String(telemetry.ev_charger_state || "").toUpperCase() === "CHARGING";
         this.evBatteryService.updateCharacteristic(
           Characteristic.ChargingState,
           isCharging
@@ -1109,11 +1106,11 @@ export class SubaruVehicleAccessory {
       this.consecutiveRefreshFailures = 0;
 
       this.platform.log.debug(
-        `[${this.vehicle.name}] Telemetry refreshed (odometer=${telemetry.odometer ?? 'N/A'}, state=${telemetry.vehicle_state ?? 'N/A'})`,
+        `[${this.vehicle.name}] Telemetry refreshed (odometer=${telemetry.odometer ?? "N/A"}, state=${telemetry.vehicle_state ?? "N/A"})`,
       );
-    } catch (err: unknown) {
+    } catch (error: unknown) {
       this.consecutiveRefreshFailures++;
-      const conciseErr = formatLogError(err);
+      const conciseErr = formatLogError(error);
       if (options.wake || this.consecutiveRefreshFailures === 3) {
         this.platform.log.warn(
           `[${this.vehicle.name}] Could not refresh vehicle telemetry: ${conciseErr}`,

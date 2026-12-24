@@ -16,7 +16,7 @@
  * - `onSuccess` / `onFailure` run after the runner's state has advanced, so
  *   `busy` and `latest` already reflect what happens next.
  */
-export type IntentOutcome = 'started' | 'queued' | 'duplicate';
+export type IntentOutcome = "started" | "queued" | "duplicate";
 
 export interface IntentRunnerOptions<T> {
   /** Performs the command. Must reject/throw when the command did not succeed. */
@@ -67,22 +67,22 @@ export class IntentRunner<T> {
   /** Submits a desired intent, returning whether it started, queued, or was dropped as a duplicate. */
   public request(intent: T): IntentOutcome {
     if (this.disposed) {
-      return 'duplicate';
+      return "duplicate";
     }
     if (this.inFlight === null) {
       this.inFlight = { value: intent };
       this.idle = this.drain();
-      return 'started';
+      return "started";
     }
     if (this.isSame(intent, this.inFlight.value)) {
       this.pending = null;
-      return 'duplicate';
+      return "duplicate";
     }
     if (this.pending !== null && this.isSame(intent, this.pending.value)) {
-      return 'duplicate';
+      return "duplicate";
     }
     this.pending = { value: intent };
-    return 'queued';
+    return "queued";
   }
 
   private async drain(): Promise<void> {
@@ -92,9 +92,9 @@ export class IntentRunner<T> {
       let ok = true;
       try {
         await this.options.execute(current);
-      } catch (err) {
+      } catch (error_) {
         ok = false;
-        error = err;
+        error = error_;
       }
 
       if (this.disposed) {
@@ -118,8 +118,8 @@ export class IntentRunner<T> {
         } else {
           this.options.onFailure(current, error);
         }
-      } catch (cbErr) {
-        this.options.onCallbackError?.(cbErr);
+      } catch (error_) {
+        this.options.onCallbackError?.(error_);
       }
 
       if (!hadPending || this.disposed) {
