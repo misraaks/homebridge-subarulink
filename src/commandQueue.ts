@@ -27,7 +27,7 @@ export interface CommandQueueOptions {
   /** Called when a command has to wait behind others. */
   onQueued?: (label: string, ahead: number) => void;
   /** Called when a higher-priority command is sent ahead of earlier ones. */
-  onPrioritized?: (label: string, overtaken: string[]) => void;
+  onPrioritized?: (label: string, overtaken: Array<string>) => void;
   now?: () => number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
@@ -46,11 +46,11 @@ interface Entry {
 }
 
 function createAbortError(reason?: unknown): Error {
-  if (reason instanceof Error && reason.name === 'AbortError') {
+  if (reason instanceof Error && reason.name === "AbortError") {
     return reason;
   }
-  const err = new Error('Command queue aborted');
-  err.name = 'AbortError';
+  const err = new Error("Command queue aborted");
+  err.name = "AbortError";
   return err;
 }
 
@@ -67,16 +67,16 @@ function defaultAbortableSleep(ms: number, signal?: AbortSignal): Promise<void> 
       reject(createAbortError(signal?.reason));
     };
     const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
+      signal?.removeEventListener("abort", onAbort);
       resolve();
     }, ms);
     timer.unref?.();
-    signal?.addEventListener('abort', onAbort, { once: true });
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
 export class CommandQueue {
-  private waiting: Entry[] = [];
+  private waiting: Array<Entry> = [];
   private draining = false;
   private executing = false;
   private disposed = false;
@@ -217,7 +217,7 @@ export class CommandQueue {
     }
     const [entry] = this.waiting.splice(best, 1);
     if (!entry) {
-      throw new Error('CommandQueue.takeNext called when empty');
+      throw new Error("CommandQueue.takeNext called when empty");
     }
     const overtaken = this.waiting.filter((e) => e.seq < entry.seq).map((e) => e.label);
     if (overtaken.length > 0) {

@@ -29,3 +29,11 @@ export class TwoFactorAcceptedPendingPropagation extends SubaruException {}
 
 /** HTTP 401 received from the Subaru API (lets Connection and Controller detect expired sessions cleanly). */
 export class HttpUnauthorizedError extends SubaruException {}
+
+/** Realm-safe type guard for SubaruException subclasses without `instanceof`. */
+export function isSubaruError<T extends SubaruException>(
+  error: unknown,
+  ErrorClass: new (...args: Array<never>) => T,
+): error is T {
+  return error instanceof Error && error.name === ErrorClass.name;
+}

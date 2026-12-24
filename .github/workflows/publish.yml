@@ -5,7 +5,7 @@ on:
     branches:
       - main
     paths:
-      - 'package.json'
+      - "package.json"
   workflow_dispatch:
 
 permissions:
@@ -19,7 +19,7 @@ jobs:
   check:
     name: Check Version & Release Channel
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 5
     permissions:
       contents: read
@@ -89,7 +89,7 @@ jobs:
     needs: check
     if: github.ref == 'refs/heads/main' && needs.check.outputs.should_publish == 'true'
     environment: npm-publish
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
     permissions:
       contents: write
@@ -105,8 +105,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: '24.x'
-          registry-url: 'https://registry.npmjs.org'
+          node-version: "24.x"
+          registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
 
       - name: Set up pnpm and install dependencies
@@ -124,6 +124,9 @@ jobs:
 
       - name: Lint with Oxlint
         run: pnpm run lint
+
+      - name: Check unused code and dependencies with Knip
+        run: pnpm run knip
 
       - name: Build TypeScript
         run: pnpm run build

@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Build & Test (Node ${{ matrix.node-version }})
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -45,18 +45,26 @@ jobs:
           require-lockfile: true
 
       - name: Check formatting with Oxfmt
+        if: matrix.node-version == '24.x'
         run: pnpm run fmt:check
 
       - name: Typecheck TypeScript
+        if: matrix.node-version == '24.x'
         run: pnpm run typecheck
 
       - name: Lint with Oxlint
+        if: matrix.node-version == '24.x'
         run: pnpm run lint
+
+      - name: Check unused code and dependencies with Knip
+        if: matrix.node-version == '24.x'
+        run: pnpm run knip
 
       - name: Build TypeScript
         run: pnpm run build
 
       - name: Verify built package & JSON manifests
+        if: matrix.node-version == '24.x'
         run: |
           node -e '
             const fs = require("node:fs");

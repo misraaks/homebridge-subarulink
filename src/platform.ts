@@ -1,24 +1,24 @@
-import {
+import type {
   API,
   DynamicPlatformPlugin,
   Logger,
   PlatformAccessory,
   Service,
   Characteristic,
-} from 'homebridge';
+} from "homebridge";
+
+import { CommandQueue } from "./commandQueue";
+import { SubaruVehicleAccessory } from "./platformAccessory";
+import type { DiscoveredVehicle, SubaruLinkConfig } from "./settings";
 import {
-  DiscoveredVehicle,
   formatLogError,
   parseBoundedNumber,
   PLATFORM_NAME,
   PLUGIN_NAME,
-  SubaruLinkConfig,
   sanitizeHapName,
-} from './settings';
-import { IncompleteCredentials, InvalidCredentials } from './subarulink';
-import { CommandQueue } from './commandQueue';
-import { SubaruClient } from './subaruClient';
-import { SubaruVehicleAccessory } from './platformAccessory';
+} from "./settings";
+import { SubaruClient } from "./subaruClient";
+import { IncompleteCredentials, InvalidCredentials, isSubaruError } from "./subarulink";
 
 /** Default pause between one remote command finishing and the next being sent. */
 export const DEFAULT_COMMAND_GAP_SECONDS = 2;
@@ -32,7 +32,7 @@ export const DEFAULT_COMMAND_BATCH_WINDOW_MS = 500;
 export class SubaruLinkPlatform implements DynamicPlatformPlugin {
   public readonly Service: typeof Service;
   public readonly Characteristic: typeof Characteristic;
-  public readonly accessories: PlatformAccessory[] = [];
+  public readonly accessories: Array<PlatformAccessory> = [];
   public bridge?: SubaruClient;
   /** Serializes remote commands across all vehicles on the account. */
   public readonly commandQueue: CommandQueue;
@@ -72,25 +72,27 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
           `${label} queued behind ${ahead} other command(s); it will be sent when they finish.`,
         ),
       onPrioritized: (label, overtaken) =>
-        this.log.info(`${label} goes first, ahead of ${overtaken.join(', ')}.`),
+        this.log.info(`${label} goes first, ahead of ${overtaken.join(", ")}.`),
     });
 
     if (!this.config || !this.config.username || !this.config.password || !this.config.pin) {
       this.log.warn(
-        'SubaruLink is not fully configured yet. Please provide your MySubaru username, password, and 4-digit PIN in the Homebridge UI.',
+        "SubaruLink is not fully configured yet. Please provide your MySubaru username, password, and 4-digit PIN in the Homebridge UI.",
       );
       return;
     }
 
     this.bridge = new SubaruClient(this.log, this.config, this.api.user.storagePath());
 
-    this.api.on('didFinishLaunching', () => {
-      this.initializePlatform().catch((err: unknown) => {
-        this.log.error(`Unexpected error initializing SubaruLink platform: ${formatLogError(err)}`);
+    this.api.on("didFinishLaunching", () => {
+      this.initializePlatform().catch((error: unknown) => {
+        this.log.error(
+          `Unexpected error initializing SubaruLink platform: ${formatLogError(error)}`,
+        );
       });
     });
 
-    this.api.on('shutdown', () => {
+    this.api.on("shutdown", () => {
       this.isShuttingDown = true;
       if (this.retryTimer) {
         clearTimeout(this.retryTimer);
@@ -113,7 +115,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
   }
 
   public configureAccessory(accessory: PlatformAccessory): void {
-    this.log.debug('Loading cached accessory:', accessory.displayName);
+    this.log.debug("Loading cached accessory:", accessory.displayName);
     this.accessories.push(accessory);
   }
 
@@ -128,9 +130,9 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     );
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined;
-      this.initializePlatform().catch((err: unknown) => {
+      this.initializePlatform().catch((error: unknown) => {
         this.log.error(
-          `Unexpected error retrying SubaruLink initialization: ${formatLogError(err)}`,
+          `Unexpected error retrying SubaruLink initialization: ${formatLogError(error)}`,
         );
       });
     }, delayMs);
@@ -143,7 +145,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     }
 
     const startRes =
-      typeof this.bridge.startDetailed === 'function'
+      typeof this.bridge.startDetailed === "function"
         ? await this.bridge.startDetailed()
         : { ready: await this.bridge.start(), retryable: false };
     if (!startRes.ready || this.isShuttingDown) {
@@ -153,15 +155,17 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
       return;
     }
 
-    let vehicles: DiscoveredVehicle[];
+    let vehicles: Array<DiscoveredVehicle>;
     try {
       vehicles = await this.bridge.discoverVehicles();
-    } catch (err) {
+    } catch (error) {
       if (this.isShuttingDown) {
         return;
       }
-      this.log.error(`Failed to discover vehicles: ${formatLogError(err)}`);
-      if (!(err instanceof InvalidCredentials || err instanceof IncompleteCredentials)) {
+      this.log.error(`Failed to discover vehicles: ${formatLogError(error)}`);
+      if (!(
+        isSubaruError(error, InvalidCredentials) || isSubaruError(error, IncompleteCredentials)
+      )) {
         this.scheduleStartupRetry();
       }
       return;
@@ -171,18 +175,18 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     }
     this.startupAttempt = 0;
     if (!vehicles.length) {
-      this.log.warn('No vehicles were found on your MySubaru account.');
+      this.log.warn("No vehicles were found on your MySubaru account.");
       return;
     }
 
-    const configuredVin = (this.config.vin || '').trim().toUpperCase();
+    const configuredVin = (this.config.vin || "").trim().toUpperCase();
     const targetVehicles = configuredVin
       ? vehicles.filter((v) => v.vin.toUpperCase() === configuredVin)
       : vehicles.filter((v) => v.has_subscription);
 
     if (!targetVehicles.length) {
       this.log.warn(
-        `No matching active vehicles found (${configuredVin ? 'for the configured VIN' : 'with an active subscription'}). Falling back to all discovered vehicles.`,
+        `No matching active vehicles found (${configuredVin ? "for the configured VIN" : "with an active subscription"}). Falling back to all discovered vehicles.`,
       );
       targetVehicles.push(...vehicles);
     }
@@ -207,7 +211,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
         this.log.info(
           `Adding new vehicle accessory: ${vehicle.name} (${vehicle.model_year} ${vehicle.model_name})`,
         );
-        const safeName = sanitizeHapName(vehicle.name, 'Subaru');
+        const safeName = sanitizeHapName(vehicle.name, "Subaru");
         const accessory = new this.api.platformAccessory(safeName, uuid);
         accessory.context.vehicle = vehicle;
         const handler = new SubaruVehicleAccessory(this, accessory, vehicle);
@@ -229,7 +233,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     // Remove stale accessories no longer in targetVehicles
     for (const cachedAccessory of this.accessories.slice()) {
       if (!discoveredUuids.has(cachedAccessory.UUID)) {
-        this.log.info('Removing stale cached accessory:', cachedAccessory.displayName);
+        this.log.info("Removing stale cached accessory:", cachedAccessory.displayName);
         this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [cachedAccessory]);
       }
     }
@@ -239,7 +243,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     }
   }
 
-  private setupPollingTimers(vehicles: DiscoveredVehicle[]): void {
+  private setupPollingTimers(vehicles: Array<DiscoveredVehicle>): void {
     const fetchMinutes = parseBoundedNumber(this.config.fetchIntervalMinutes, 15, 5, 1440);
     this.log.debug(
       `Scheduled non-waking MySubaru server cache poll every ${fetchMinutes} minutes.`,
@@ -247,15 +251,15 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
 
     this.pollTimer = setInterval(
       () => {
-        this.runPeriodicPoll(vehicles).catch((err: unknown) => {
-          this.log.debug(`Periodic telemetry poll error: ${formatLogError(err)}`);
+        this.runPeriodicPoll(vehicles).catch((error: unknown) => {
+          this.log.debug(`Periodic telemetry poll error: ${formatLogError(error)}`);
         });
       },
       fetchMinutes * 60 * 1000,
     );
     this.pollTimer.unref?.();
 
-    const updateMinutes = parseBoundedNumber(this.config.updateIntervalMinutes, 0, 0, 10080);
+    const updateMinutes = parseBoundedNumber(this.config.updateIntervalMinutes, 0, 0, 10_080);
     const remoteVehicles = vehicles.filter((v) => v.has_remote);
     if (updateMinutes > 0 && remoteVehicles.length > 0) {
       const safeUpdateMinutes = Math.max(60, updateMinutes);
@@ -264,8 +268,8 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
       );
       this.wakeTimer = setInterval(
         () => {
-          this.runPeriodicWake(remoteVehicles).catch((err: unknown) => {
-            this.log.debug(`Periodic wake poll error: ${formatLogError(err)}`);
+          this.runPeriodicWake(remoteVehicles).catch((error: unknown) => {
+            this.log.debug(`Periodic wake poll error: ${formatLogError(error)}`);
           });
         },
         safeUpdateMinutes * 60 * 1000,
@@ -274,7 +278,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     }
   }
 
-  private async runPeriodicPoll(vehicles: DiscoveredVehicle[]): Promise<void> {
+  private async runPeriodicPoll(vehicles: Array<DiscoveredVehicle>): Promise<void> {
     for (const v of vehicles) {
       if (this.isShuttingDown) {
         return;
@@ -286,7 +290,7 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
     }
   }
 
-  private async runPeriodicWake(remoteVehicles: DiscoveredVehicle[]): Promise<void> {
+  private async runPeriodicWake(remoteVehicles: Array<DiscoveredVehicle>): Promise<void> {
     for (const v of remoteVehicles) {
       if (this.isShuttingDown) {
         return;

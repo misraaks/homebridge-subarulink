@@ -6,19 +6,16 @@
  * Original Python library: https://github.com/G-Two/subarulink
  */
 
-import { toScalarString } from '../settings';
-import * as api from './apiConst';
-import {
-  abortableSleep,
-  asRecord,
-  Connection,
+import { toScalarString } from "../settings";
+import * as api from "./apiConst";
+import type {
   ConnectionOptions,
-  isAbortError,
-  isRecord,
   SubaruApiResponse,
   SubaruLogger,
-} from './connection';
-import * as sc from './const';
+  SubaruWireRecord,
+} from "./connection";
+import { abortableSleep, asRecord, Connection, isAbortError, isRecord } from "./connection";
+import * as sc from "./const";
 import {
   HttpUnauthorizedError,
   InvalidCredentials,
@@ -27,13 +24,13 @@ import {
   RemoteServiceFailure,
   SubaruException,
   VehicleNotSupported,
-} from './exceptions';
-import { AsyncMutex } from './mutex';
+} from "./exceptions";
+import { AsyncMutex } from "./mutex";
 
-export const SUBARULINK_PORT_VERSION = '0.7.22rc2';
+export const SUBARULINK_PORT_VERSION = "0.7.22rc2";
 
 export interface RawApiDataBucket {
-  switchVehicle?: Record<string, unknown>;
+  switchVehicle?: SubaruWireRecord;
   vehicleStatus?: SubaruApiResponse;
   condition?: SubaruApiResponse;
   climatePresetSettings?: SubaruApiResponse;
@@ -44,11 +41,11 @@ export interface VehicleInfo {
   model_year: string;
   model_name: string;
   vehicle_name: string;
-  vehicle_features: string[];
-  subscription_features: string[];
+  vehicle_features: Array<string>;
+  subscription_features: Array<string>;
   subscription_status: string;
-  vehicle_status: Record<string, unknown>;
-  climate: Record<string, unknown>[];
+  vehicle_status: SubaruWireRecord;
+  climate: Array<SubaruWireRecord>;
   last_fetch: Date;
   last_update: Date;
 }
@@ -70,7 +67,7 @@ const DEFAULT_WAIT_ATTEMPTS = 20;
  * - "2020-04-25T23:35:55Z"
  */
 export function parseSubaruTimestamp(raw: unknown): Date | null {
-  if (typeof raw !== 'string') {
+  if (typeof raw !== "string") {
     return null;
   }
   const trimmed = raw.trim();
@@ -79,11 +76,11 @@ export function parseSubaruTimestamp(raw: unknown): Date | null {
   }
 
   // Normalize "+0000" / "-0500" to "+00:00" / "-05:00" for V8 Date.parse
-  let normalized = trimmed.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+  let normalized = trimmed.replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
   // Insert ":00" seconds when format is "YYYY-MM-DDTHH:MM+HH:MM" or "YYYY-MM-DDTHH:MMZ"
   normalized = normalized.replace(
     /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(Z|[+-]\d{2}:\d{2})$/,
-    '$1:00$2',
+    "$1:00$2",
   );
 
   const ms = Date.parse(normalized);
@@ -93,7 +90,7 @@ export function parseSubaruTimestamp(raw: unknown): Date | null {
   return new Date(ms);
 }
 
-function hasIntersection(a: readonly string[], b: readonly string[]): boolean {
+function hasIntersection(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
   const setB = new Set(b);
   return a.some((item) => setB.has(item));
 }
@@ -102,13 +99,13 @@ function isBadSensorValue(val: unknown): boolean {
   if (val === null || val === undefined) {
     return true;
   }
-  if (typeof val === 'string') {
+  if (typeof val === "string") {
     return sc.BAD_SENSOR_VALUES.includes(val);
   }
-  if (typeof val === 'number') {
+  if (typeof val === "number") {
     return sc.BAD_SENSOR_VALUES.includes(val) || sc.BAD_SENSOR_VALUES.includes(String(val));
   }
-  if (typeof val === 'boolean') {
+  if (typeof val === "boolean") {
     return false;
   }
   // Non-scalar values (objects/arrays/symbols) are not valid sensor readings
@@ -192,7 +189,7 @@ export class Controller {
     });
   }
 
-  public getVehicles(): string[] {
+  public getVehicles(): Array<string> {
     return Array.from(this.vehicles.keys());
   }
 
@@ -242,8 +239,8 @@ export class Controller {
   }
 
   public static checkPowerWindows(
-    features: readonly string[],
-    conditionData: Record<string, unknown>,
+    features: ReadonlyArray<string>,
+    conditionData: SubaruWireRecord,
   ): boolean {
     if (hasIntersection(api.API_FEATURE_WINDOWS_LIST, features)) {
       return true;
@@ -281,7 +278,7 @@ export class Controller {
     return Controller.apiGenFromFeatures(this.getVehicle(vin).vehicle_features);
   }
 
-  public static apiGenFromFeatures(features: readonly string[]): string {
+  public static apiGenFromFeatures(features: ReadonlyArray<string>): string {
     if (features.includes(api.API_FEATURE_G4_TELEMATICS)) {
       return api.API_FEATURE_G4_TELEMATICS;
     }
@@ -294,7 +291,7 @@ export class Controller {
     if (features.includes(api.API_FEATURE_G1_TELEMATICS)) {
       return api.API_FEATURE_G1_TELEMATICS;
     }
-    return 'unknown';
+    return "unknown";
   }
 
   public vinToName(vin: string): string {
@@ -314,7 +311,7 @@ export class Controller {
     return this.rawApiData.get(vin.toUpperCase()) ?? {};
   }
 
-  public async listClimatePresetNames(vin: string): Promise<string[]> {
+  public async listClimatePresetNames(vin: string): Promise<Array<string>> {
     const upper = vin.toUpperCase();
     this.validateRemoteCapability(upper);
     const vehicle = this.getVehicle(upper);
@@ -322,14 +319,14 @@ export class Controller {
       await this.fetchClimatePresets(upper);
     }
     return vehicle.climate
-      .map((p) => (typeof p[sc.PRESET_NAME] === 'string' ? p[sc.PRESET_NAME] : ''))
+      .map((p) => (typeof p[sc.PRESET_NAME] === "string" ? p[sc.PRESET_NAME] : ""))
       .filter(Boolean);
   }
 
   public async getClimatePresetByName(
     vin: string,
     presetName: string,
-  ): Promise<Record<string, unknown> | null> {
+  ): Promise<SubaruWireRecord | null> {
     const upper = vin.toUpperCase();
     this.validateRemoteCapability(upper);
     const vehicle = this.getVehicle(upper);
@@ -364,7 +361,7 @@ export class Controller {
   public async update(vin: string, force = false): Promise<boolean> {
     const upper = vin.toUpperCase();
     if (!this.getRemoteStatus(upper)) {
-      throw new VehicleNotSupported('Active MySubaru Security Plus subscription required.');
+      throw new VehicleNotSupported("Active MySubaru Security Plus subscription required.");
     }
     return this.controllerLock.runExclusive(async () => {
       const vehicle = this.getVehicle(upper);
@@ -389,7 +386,7 @@ export class Controller {
       );
       return success;
     }
-    throw new VehicleNotSupported('PHEV charging not supported for this vehicle');
+    throw new VehicleNotSupported("PHEV charging not supported for this vehicle");
   }
 
   public async lock(vin: string): Promise<boolean> {
@@ -455,7 +452,7 @@ export class Controller {
       const [success] = await this.actuate(upper, api.API_G2_REMOTE_ENGINE_STOP);
       return success;
     }
-    throw new VehicleNotSupported('Remote Start not supported for this vehicle');
+    throw new VehicleNotSupported("Remote Start not supported for this vehicle");
   }
 
   public async remoteStart(vin: string, presetName: string): Promise<boolean> {
@@ -473,21 +470,21 @@ export class Controller {
       jsResp = await this.withVehicleContext(upper, async () => {
         try {
           return await this.post(api.API_G2_SAVE_RES_QUICK_START_SETTINGS, presetData);
-        } catch (err) {
-          if (err instanceof HttpUnauthorizedError) {
+        } catch (error) {
+          if (error instanceof HttpUnauthorizedError) {
             // Session already cleared by Connection.post(); retry once.
             if (triesLeft > 1) {
               retryAfterReset = true;
               return null;
             }
-            throw err;
+            throw error;
           }
-          if (this.isHttpStatusError(err, [403]) && triesLeft > 1) {
+          if (this.isHttpStatusError(error, [403]) && triesLeft > 1) {
             this.connection.resetSession();
             retryAfterReset = true;
             return null;
           }
-          throw err;
+          throw error;
         }
       });
       if (retryAfterReset) {
@@ -509,7 +506,7 @@ export class Controller {
       return success;
     }
     throw new SubaruException(
-      `Climate preset '${presetName}' failed (${toScalarString(jsResp?.errorCode) ?? 'unknown'})`,
+      `Climate preset '${presetName}' failed (${toScalarString(jsResp?.errorCode) ?? "unknown"})`,
     );
   }
 
@@ -556,7 +553,7 @@ export class Controller {
     return errorCode === api.API_ERROR_SOA_403 || errorCode === api.API_ERROR_INVALID_TOKEN;
   }
 
-  private isHttpStatusError(err: unknown, statuses: readonly number[]): boolean {
+  private isHttpStatusError(err: unknown, statuses: ReadonlyArray<number>): boolean {
     if (!(err instanceof SubaruException)) {
       return false;
     }
@@ -565,16 +562,16 @@ export class Controller {
 
   private checkErrorCode(jsResp: SubaruApiResponse): void {
     const error = jsResp.errorCode;
-    const errorStr = toScalarString(error) ?? 'unknown';
+    const errorStr = toScalarString(error) ?? "unknown";
     if (error === api.API_ERROR_SOA_403 || error === api.API_ERROR_INVALID_TOKEN) {
-      this.logger?.debug('SOA 403 / InvalidToken received - clearing session cookie');
+      this.logger?.debug("SOA 403 / InvalidToken received - clearing session cookie");
       this.connection.resetSession();
     } else if (
       error === api.API_ERROR_INVALID_CREDENTIALS ||
       error === api.API_ERROR_G1_INVALID_PIN ||
       error === api.API_ERROR_G1_PIN_LOCKED
     ) {
-      this.logger?.error('PIN is not valid for Subaru remote services');
+      this.logger?.error("PIN is not valid for Subaru remote services");
       this.pinLockout = true;
       throw new InvalidPIN(`Invalid PIN! (${errorStr})`);
     } else if (
@@ -590,8 +587,8 @@ export class Controller {
     }
   }
 
-  private parseVehicle(vehicle: Record<string, unknown>): void {
-    const vin = (toScalarString(vehicle.vin) ?? '').toUpperCase();
+  private parseVehicle(vehicle: SubaruWireRecord): void {
+    const vin = (toScalarString(vehicle.vin) ?? "").toUpperCase();
     if (!vin) {
       return;
     }
@@ -601,18 +598,18 @@ export class Controller {
 
     const existing = this.vehicles.get(vin);
     this.vehicles.set(vin, {
-      model_year: toScalarString(vehicle[api.API_VEHICLE_MODEL_YEAR]) ?? '',
-      model_name: toScalarString(vehicle[api.API_VEHICLE_MODEL_NAME]) ?? '',
-      vehicle_name: toScalarString(vehicle[api.API_VEHICLE_NAME]) ?? '',
+      model_year: toScalarString(vehicle[api.API_VEHICLE_MODEL_YEAR]) ?? "",
+      model_name: toScalarString(vehicle[api.API_VEHICLE_MODEL_NAME]) ?? "",
+      vehicle_name: toScalarString(vehicle[api.API_VEHICLE_NAME]) ?? "",
       vehicle_features: Array.isArray(vehicle[api.API_VEHICLE_FEATURES])
-        ? vehicle[api.API_VEHICLE_FEATURES].map((f) => toScalarString(f) ?? '').filter(Boolean)
+        ? vehicle[api.API_VEHICLE_FEATURES].map((f) => toScalarString(f) ?? "").filter(Boolean)
         : [],
       subscription_features: Array.isArray(vehicle[api.API_VEHICLE_SUBSCRIPTION_FEATURES])
         ? vehicle[api.API_VEHICLE_SUBSCRIPTION_FEATURES]
-            .map((f) => toScalarString(f) ?? '')
+            .map((f) => toScalarString(f) ?? "")
             .filter(Boolean)
         : [],
-      subscription_status: toScalarString(vehicle[api.API_VEHICLE_SUBSCRIPTION_STATUS]) ?? '',
+      subscription_status: toScalarString(vehicle[api.API_VEHICLE_SUBSCRIPTION_STATUS]) ?? "",
       vehicle_status: existing?.vehicle_status ?? {},
       climate: existing?.climate ?? [],
       last_fetch: existing?.last_fetch ?? new Date(Date.UTC(1980, 0, 2, 1, 0, 0)),
@@ -629,22 +626,22 @@ export class Controller {
       jsResp = await this.withVehicleContext(upper, async () => {
         try {
           const apiGen = this.effectiveApiGen(upper);
-          return await this.get(cmd.replace('api_gen', apiGen));
-        } catch (err) {
-          if (err instanceof HttpUnauthorizedError) {
+          return await this.get(cmd.replace("api_gen", apiGen));
+        } catch (error) {
+          if (error instanceof HttpUnauthorizedError) {
             // Session already cleared by Connection.get(); validateSession() re-authenticates on retry.
             if (triesLeft > 1) {
               retryAfterReset = true;
               return null;
             }
-            throw err;
+            throw error;
           }
-          if (this.isHttpStatusError(err, [403]) && triesLeft > 1) {
+          if (this.isHttpStatusError(error, [403]) && triesLeft > 1) {
             this.connection.resetSession();
             retryAfterReset = true;
             return null;
           }
-          throw err;
+          throw error;
         }
       });
       if (retryAfterReset) {
@@ -661,7 +658,7 @@ export class Controller {
       }
     }
     throw new SubaruException(
-      `Remote query failed (${toScalarString(jsResp?.errorCode) ?? 'unknown'})`,
+      `Remote query failed (${toScalarString(jsResp?.errorCode) ?? "unknown"})`,
     );
   }
 
@@ -669,14 +666,14 @@ export class Controller {
     vin: string,
     cmd: string,
     pollUrl: string,
-    data?: Record<string, unknown>,
+    data?: SubaruWireRecord,
   ): Promise<[boolean, SubaruApiResponse]> {
     const upper = vin.toUpperCase();
     let attempts = 0;
     while (attempts < MAX_REMOTE_COMMAND_RETRIES) {
       if (this.pinLockout) {
         throw new PINLockoutProtect(
-          'Remote command with invalid PIN cancelled to prevent account lockout',
+          "Remote command with invalid PIN cancelled to prevent account lockout",
         );
       }
       attempts++;
@@ -691,18 +688,18 @@ export class Controller {
         break;
       }
     }
-    throw new SubaruException('Unexpected error received from Subaru API during remote command');
+    throw new SubaruException("Unexpected error received from Subaru API during remote command");
   }
 
   /** Must be called while holding `apiLock` with `vin` selected via `withVehicleContext`. */
   private async executeRemoteCommand(
     vin: string,
     cmd: string,
-    data: Record<string, unknown> | undefined,
+    data: SubaruWireRecord | undefined,
     pollUrl: string,
   ): Promise<[boolean, boolean, SubaruApiResponse]> {
     const apiGen = this.effectiveApiGen(vin);
-    const formData: Record<string, unknown> = {
+    const formData: SubaruWireRecord = {
       pin: this.pin,
       delay: 0,
       vin,
@@ -710,7 +707,7 @@ export class Controller {
     };
 
     // Do not retry mutating remote commands on HTTP 401/403; Connection.post() clears the session on 401.
-    const jsResp = await this.post(cmd.replace('api_gen', apiGen), formData);
+    const jsResp = await this.post(cmd.replace("api_gen", apiGen), formData);
 
     if (this.isSessionRetryError(jsResp.errorCode)) {
       return [true, false, jsResp];
@@ -724,7 +721,7 @@ export class Controller {
     }
     if (jsResp.success) {
       const respData = asRecord(jsResp.data);
-      const reqId = toScalarString(respData[api.API_SERVICE_REQ_ID]) ?? '';
+      const reqId = toScalarString(respData[api.API_SERVICE_REQ_ID]) ?? "";
       const [success, pollResp] = await this.waitRequestStatus(vin, reqId, pollUrl);
       return [false, success, pollResp];
     }
@@ -734,16 +731,16 @@ export class Controller {
   private async actuate(
     vin: string,
     cmd: string,
-    data?: Record<string, unknown>,
+    data?: SubaruWireRecord,
     pollUrl = api.API_REMOTE_SVC_STATUS,
   ): Promise<[boolean, SubaruApiResponse]> {
-    const formData: Record<string, unknown> = {
+    const formData: SubaruWireRecord = {
       delay: 0,
       vin,
       ...data,
     };
     if (!this.getRemoteStatus(vin)) {
-      throw new VehicleNotSupported('Active MySubaru Security Plus subscription required.');
+      throw new VehicleNotSupported("Active MySubaru Security Plus subscription required.");
     }
     return this.remoteCommand(vin, cmd, pollUrl, formData);
   }
@@ -756,21 +753,21 @@ export class Controller {
       jsResp = await this.withVehicleContext(vin, async () => {
         try {
           return await this.get(api.API_VEHICLE_STATUS);
-        } catch (err) {
-          if (err instanceof HttpUnauthorizedError) {
+        } catch (error) {
+          if (error instanceof HttpUnauthorizedError) {
             // Session already cleared by Connection.get(); validateSession() re-authenticates on retry.
             if (triesLeft > 1) {
               retryAfterReset = true;
               return null;
             }
-            throw err;
+            throw error;
           }
-          if (this.isHttpStatusError(err, [403]) && triesLeft > 1) {
+          if (this.isHttpStatusError(error, [403]) && triesLeft > 1) {
             this.connection.resetSession();
             retryAfterReset = true;
             return null;
           }
-          throw err;
+          throw error;
         }
       });
       if (retryAfterReset) {
@@ -801,7 +798,7 @@ export class Controller {
 
     const vsResp = await this.getVehicleStatus(vin);
     rawBucket.vehicleStatus = vsResp;
-    if (!vsResp.success || !vsResp.data || typeof vsResp.data !== 'object') {
+    if (!vsResp.success || !vsResp.data || typeof vsResp.data !== "object") {
       return false;
     }
     const status = this.parseVehicleStatus(vsResp, vin);
@@ -811,19 +808,19 @@ export class Controller {
       try {
         const condResp = await this.remoteQuery(vin, api.API_CONDITION);
         rawBucket.condition = condResp;
-        if (condResp.success && condResp.data && typeof condResp.data === 'object') {
+        if (condResp.success && condResp.data && typeof condResp.data === "object") {
           const condStatus = this.parseCondition(condResp, vin);
           Object.assign(vehicle.vehicle_status, condStatus);
         }
-      } catch (err) {
-        if (isAbortError(err)) {
-          throw err;
+      } catch (error) {
+        if (isAbortError(error)) {
+          throw error;
         }
-        if (err instanceof SubaruException && err.message.includes('HTTP 500')) {
-          this.logger?.warn('HTTP 500 received when fetching vehicle condition from Subaru');
+        if (error instanceof SubaruException && error.message.includes("HTTP 500")) {
+          this.logger?.warn("HTTP 500 received when fetching vehicle condition from Subaru");
           return false;
         }
-        throw err;
+        throw error;
       }
     }
 
@@ -852,7 +849,7 @@ export class Controller {
     return false;
   }
 
-  private parseLocation(vin: string, result: Record<string, unknown>): void {
+  private parseLocation(vin: string, result: SubaruWireRecord): void {
     const status = this.getVehicle(vin).vehicle_status;
     if (
       result[api.API_LONGITUDE] === sc.BAD_LONGITUDE &&
@@ -875,46 +872,46 @@ export class Controller {
   ): Promise<[boolean, SubaruApiResponse]> {
     const params = { [api.API_SERVICE_REQ_ID]: reqId };
     let attemptsLeft = attempts;
-    let pollIntervalMs = 2_000;
+    let pollIntervalMs = 2000;
     let needsValidate = false;
     const apiGen = this.effectiveApiGen(vin);
 
     while (attemptsLeft > 0) {
       let resetAndRetry = false;
-      let jsResp: SubaruApiResponse | null = null;
+      let jsResp: SubaruApiResponse | null;
       try {
         if (needsValidate || this.connection.getSessionAge() > api.API_MAX_SESSION_AGE_MINS) {
           await this.connection.validateSession(vin);
           needsValidate = false;
         }
         try {
-          jsResp = await this.get(pollUrl.replace('api_gen', apiGen), params);
-        } catch (err) {
-          if (err instanceof HttpUnauthorizedError) {
+          jsResp = await this.get(pollUrl.replace("api_gen", apiGen), params);
+        } catch (error) {
+          if (error instanceof HttpUnauthorizedError) {
             // Session already cleared by Connection.get(); re-validate on next poll attempt.
             needsValidate = true;
             resetAndRetry = true;
             jsResp = null;
-          } else if (this.isHttpStatusError(err, [403])) {
+          } else if (this.isHttpStatusError(error, [403])) {
             this.connection.resetSession();
             needsValidate = true;
             resetAndRetry = true;
             jsResp = null;
           } else {
-            throw err;
+            throw error;
           }
         }
-      } catch (err) {
-        if (isAbortError(err)) {
-          throw err;
+      } catch (error) {
+        if (isAbortError(error)) {
+          throw error;
         }
-        if (this.isHttpStatusError(err, [500, 502, 503, 504]) && attemptsLeft > 1) {
+        if (this.isHttpStatusError(error, [500, 502, 503, 504]) && attemptsLeft > 1) {
           attemptsLeft--;
           await this.sleepImpl(pollIntervalMs, this.signal);
           pollIntervalMs = Math.min(pollIntervalMs * 1.5, 15_000);
           continue;
         }
-        throw err;
+        throw error;
       }
 
       if (resetAndRetry || !jsResp) {
@@ -925,7 +922,7 @@ export class Controller {
       }
 
       if (jsResp.errorCode) {
-        const error = toScalarString(jsResp.errorCode) || 'unknown';
+        const error = toScalarString(jsResp.errorCode) || "unknown";
         if (this.isSessionRetryError(error)) {
           needsValidate = true;
           attemptsLeft--;
@@ -943,7 +940,7 @@ export class Controller {
             return [true, jsResp];
           }
           const rawCode = data.errorCode || jsResp.errorCode;
-          let reason = (rawCode ? toScalarString(rawCode) : null) || 'unknown';
+          let reason = (rawCode ? toScalarString(rawCode) : null) || "unknown";
           const errDesc = data.errorDescription ? toScalarString(data.errorDescription) : null;
           if (errDesc) {
             reason = `${reason}: ${errDesc}`;
@@ -977,7 +974,7 @@ export class Controller {
   private async fetchClimatePresets(vin: string): Promise<boolean> {
     const upper = vin.toUpperCase();
     if (!this.getResStatus(upper) && !this.getEvStatus(upper)) {
-      throw new VehicleNotSupported('Active MySubaru Security Plus subscription required.');
+      throw new VehicleNotSupported("Active MySubaru Security Plus subscription required.");
     }
 
     const rawBucket = this.rawApiData.get(upper) ?? {};
@@ -997,21 +994,21 @@ export class Controller {
           }
           const u = await this.get(api.API_G2_FETCH_RES_USER_PRESETS);
           return [s, u] as const;
-        } catch (err) {
-          if (err instanceof HttpUnauthorizedError) {
+        } catch (error) {
+          if (error instanceof HttpUnauthorizedError) {
             // Session already cleared by Connection.get(); validateSession() re-authenticates on retry.
             if (triesLeft > 1) {
               retryAfterReset = true;
               return [null, null] as const;
             }
-            throw err;
+            throw error;
           }
-          if (this.isHttpStatusError(err, [403]) && triesLeft > 1) {
+          if (this.isHttpStatusError(error, [403]) && triesLeft > 1) {
             this.connection.resetSession();
             retryAfterReset = true;
             return [null, null] as const;
           }
-          throw err;
+          throw error;
         }
       });
       if (retryAfterReset) {
@@ -1036,13 +1033,13 @@ export class Controller {
       return false;
     }
 
-    const presets: Record<string, unknown>[] = [];
+    const presets: Array<SubaruWireRecord> = [];
     rawBucket.climatePresetSettings = subaruResp;
     const rawBuiltIn = Array.isArray(subaruResp.data) ? subaruResp.data : [];
     const isEv = this.getEvStatus(upper);
     for (const item of rawBuiltIn) {
-      let parsed: Record<string, unknown> | null = null;
-      if (typeof item === 'string') {
+      let parsed: SubaruWireRecord | null = null;
+      if (typeof item === "string") {
         try {
           const decoded: unknown = JSON.parse(item);
           if (isRecord(decoded)) {
@@ -1057,16 +1054,16 @@ export class Controller {
       if (!parsed) {
         continue;
       }
-      if (isEv && parsed.vehicleType === 'phev') {
+      if (isEv && parsed.vehicleType === "phev") {
         presets.push(parsed);
-      } else if (!isEv && parsed.vehicleType === 'gas') {
+      } else if (!isEv && parsed.vehicleType === "gas") {
         presets.push(parsed);
       }
     }
 
     rawBucket.remoteEngineStartSettings = userResp;
     const userData = userResp.data;
-    if (typeof userData === 'string' && userData.trim()) {
+    if (typeof userData === "string" && userData.trim()) {
       try {
         const parsedUser: unknown = JSON.parse(userData);
         if (Array.isArray(parsedUser)) {
@@ -1091,22 +1088,19 @@ export class Controller {
     return true;
   }
 
-  private sanitizeSeatSettings(
-    vin: string,
-    preset: Record<string, unknown>,
-  ): Record<string, unknown> {
+  private sanitizeSeatSettings(vin: string, preset: SubaruWireRecord): SubaruWireRecord {
     const features = this.getVehicle(vin).vehicle_features;
     const hasHeated = features.includes(api.API_FEATURE_REMOTE_HEATED_SEAT_FRONT);
     const hasVentilated = features.includes(api.API_FEATURE_REMOTE_VENTILATED_SEAT_FRONT);
-    const result: Record<string, unknown> = { ...preset };
+    const result: SubaruWireRecord = { ...preset };
     if (hasHeated && hasVentilated) {
       return result;
     }
     for (const field of [sc.HEAT_SEAT_LEFT, sc.HEAT_SEAT_RIGHT]) {
       const val = (toScalarString(result[field]) ?? sc.HEAT_SEAT_OFF).toUpperCase();
-      if (val.includes('_HEAT') && !hasHeated) {
+      if (val.includes("_HEAT") && !hasHeated) {
         result[field] = sc.HEAT_SEAT_OFF;
-      } else if (val.includes('_COOL') && !hasVentilated) {
+      } else if (val.includes("_COOL") && !hasVentilated) {
         result[field] = sc.HEAT_SEAT_OFF;
       }
     }
@@ -1116,19 +1110,19 @@ export class Controller {
   private validateRemoteCapability(vin: string): void {
     if (!this.getResStatus(vin) && !this.getEvStatus(vin)) {
       throw new VehicleNotSupported(
-        'Active MySubaru Security Plus subscription and remote start capable vehicle required.',
+        "Active MySubaru Security Plus subscription and remote start capable vehicle required.",
       );
     }
   }
 
-  private parseVehicleStatus(jsResp: SubaruApiResponse, vin: string): Record<string, unknown> {
+  private parseVehicleStatus(jsResp: SubaruApiResponse, vin: string): SubaruWireRecord {
     const data = asRecord(jsResp.data);
     const oldStatus = this.getVehicle(vin).vehicle_status;
-    const status: Record<string, unknown> = {};
+    const status: SubaruWireRecord = {};
 
     const rawOdo = data[api.API_ODOMETER];
     const odoNum =
-      typeof rawOdo === 'boolean' || (typeof rawOdo === 'string' && rawOdo.trim() === '')
+      typeof rawOdo === "boolean" || (typeof rawOdo === "string" && rawOdo.trim() === "")
         ? Number.NaN
         : Number(rawOdo);
     if (rawOdo !== null && rawOdo !== undefined && Number.isFinite(odoNum)) {
@@ -1167,15 +1161,15 @@ export class Controller {
       const round1 = (rawVal: unknown, prev: unknown): number | null => {
         if (
           !isBadSensorValue(rawVal) &&
-          typeof rawVal !== 'boolean' &&
-          !(typeof rawVal === 'string' && rawVal.trim() === '')
+          typeof rawVal !== "boolean" &&
+          !(typeof rawVal === "string" && rawVal.trim() === "")
         ) {
           const n = Number(rawVal);
           if (Number.isFinite(n)) {
             return Math.round(n * 10) / 10;
           }
         }
-        return typeof prev === 'number' && Number.isFinite(prev) ? prev : null;
+        return typeof prev === "number" && Number.isFinite(prev) ? prev : null;
       };
       status[sc.TIRE_PRESSURE_FL] = round1(
         data[api.API_TIRE_PRESSURE_FL],
@@ -1214,11 +1208,11 @@ export class Controller {
     return status;
   }
 
-  private parseCondition(jsResp: SubaruApiResponse, vin: string): Record<string, unknown> {
+  private parseCondition(jsResp: SubaruApiResponse, vin: string): SubaruWireRecord {
     const data = asRecord(asRecord(jsResp.data).result);
     const features = this.getVehicle(vin).vehicle_features;
 
-    const keepData: Record<string, unknown> = {
+    const keepData: SubaruWireRecord = {
       [sc.DOOR_BOOT_POSITION]: data[api.API_DOOR_BOOT_POSITION],
       [sc.DOOR_ENGINE_HOOD_POSITION]: data[api.API_DOOR_ENGINE_HOOD_POSITION],
       [sc.DOOR_FRONT_LEFT_POSITION]: data[api.API_DOOR_FRONT_LEFT_POSITION],

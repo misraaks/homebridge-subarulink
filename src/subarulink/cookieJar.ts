@@ -23,9 +23,21 @@ interface InternalCookie extends StoredCookie {
   creationOrder: number;
 }
 
+export type SubaruWireValue =
+  | string
+  | number
+  | boolean
+  | Date
+  | null
+  | undefined
+  | ReadonlyArray<SubaruWireValue>
+  | { [key: string]: SubaruWireValue };
+
+export type SubaruWireRecord = Record<string, SubaruWireValue>;
+
 /** Type guard checking that `val` is a non-null plain object record (not an array). */
-export function isRecord(val: unknown): val is Record<string, unknown> {
-  return typeof val === 'object' && val !== null && !Array.isArray(val);
+export function isRecord(val: unknown): val is SubaruWireRecord {
+  return typeof val === "object" && val !== null && !Array.isArray(val);
 }
 
 const CONTROL_OR_SEMI_RE = /[\r\n;]/;
@@ -33,7 +45,7 @@ const INVALID_HOST_RE = /[\s/?#@\\]/;
 
 function isIpAddress(host: string): boolean {
   // IPv4 or bracketed/unbracketed IPv6
-  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':');
+  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(":");
 }
 
 /**
@@ -58,15 +70,15 @@ export function domainMatches(host: string, domain: string): boolean {
  * RFC-6265 §5.1.4 default-path calculation from the request URI path.
  */
 export function defaultPathFor(uriPath: string): string {
-  if (!uriPath || !uriPath.startsWith('/')) {
-    return '/';
+  if (!uriPath || !uriPath.startsWith("/")) {
+    return "/";
   }
-  if (uriPath === '/') {
-    return '/';
+  if (uriPath === "/") {
+    return "/";
   }
-  const lastSlash = uriPath.lastIndexOf('/');
+  const lastSlash = uriPath.lastIndexOf("/");
   if (lastSlash <= 0) {
-    return '/';
+    return "/";
   }
   return uriPath.slice(0, lastSlash);
 }
@@ -75,16 +87,16 @@ export function defaultPathFor(uriPath: string): string {
  * RFC-6265 §5.1.4 path-match with strict path-segment boundaries.
  */
 export function pathMatches(requestPath: string, cookiePath: string): boolean {
-  const reqPath = requestPath || '/';
-  const cPath = cookiePath || '/';
+  const reqPath = requestPath || "/";
+  const cPath = cookiePath || "/";
   if (reqPath === cPath) {
     return true;
   }
   if (reqPath.startsWith(cPath)) {
-    if (cPath.endsWith('/')) {
+    if (cPath.endsWith("/")) {
       return true;
     }
-    return reqPath.charAt(cPath.length) === '/';
+    return reqPath.charAt(cPath.length) === "/";
   }
   return false;
 }
@@ -118,19 +130,19 @@ export class CookieJar {
    */
   public updateFromResponse(
     responseUrl: URL,
-    setCookieHeaders: readonly string[],
+    setCookieHeaders: ReadonlyArray<string>,
     nowMs = Date.now(),
   ): void {
     const requestHost = responseUrl.hostname.toLowerCase();
     const defaultPath = defaultPathFor(responseUrl.pathname);
 
     for (const rawHeader of setCookieHeaders) {
-      if (!rawHeader || typeof rawHeader !== 'string') {
+      if (!rawHeader || typeof rawHeader !== "string") {
         continue;
       }
-      const segments = rawHeader.split(';');
-      const nameValue = segments[0]?.trim() ?? '';
-      const eqIdx = nameValue.indexOf('=');
+      const segments = rawHeader.split(";");
+      const nameValue = segments[0]?.trim() ?? "";
+      const eqIdx = nameValue.indexOf("=");
       if (eqIdx <= 0) {
         continue;
       }
@@ -143,11 +155,11 @@ export class CookieJar {
       let domain = requestHost;
       let hostOnly = true;
       let cookiePath = defaultPath;
-      let expires = '';
-      let maxAge = '';
+      let expires = "";
+      let maxAge = "";
       let secure = false;
       let httponly = false;
-      let samesite = '';
+      let samesite = "";
       let hasMaxAge = false;
       let maxAgeSeconds = 0;
       let expiresMs: number | null = null;
@@ -158,17 +170,17 @@ export class CookieJar {
         if (!attr) {
           continue;
         }
-        const attrEq = attr.indexOf('=');
+        const attrEq = attr.indexOf("=");
         const attrName = (attrEq === -1 ? attr : attr.slice(0, attrEq)).trim().toLowerCase();
-        const attrVal = attrEq === -1 ? '' : attr.slice(attrEq + 1).trim();
+        const attrVal = attrEq === -1 ? "" : attr.slice(attrEq + 1).trim();
 
         switch (attrName) {
-          case 'domain': {
+          case "domain": {
             if (!attrVal) {
               // RFC-6265 §5.2.3: ignore empty Domain attribute-value (keep host-only)
               break;
             }
-            const cleaned = attrVal.replace(/^\.+/, '').toLowerCase();
+            const cleaned = attrVal.replace(/^\.+/, "").toLowerCase();
             if (!cleaned || INVALID_HOST_RE.test(cleaned)) {
               rejectedDomain = true;
             } else if (!domainMatches(requestHost, cleaned)) {
@@ -180,15 +192,15 @@ export class CookieJar {
             }
             break;
           }
-          case 'path': {
-            if (attrVal.startsWith('/')) {
+          case "path": {
+            if (attrVal.startsWith("/")) {
               cookiePath = attrVal;
             } else {
               cookiePath = defaultPath;
             }
             break;
           }
-          case 'max-age': {
+          case "max-age": {
             if (/^-?\d+$/.test(attrVal)) {
               hasMaxAge = true;
               maxAge = attrVal;
@@ -196,7 +208,7 @@ export class CookieJar {
             }
             break;
           }
-          case 'expires': {
+          case "expires": {
             const parsed = Date.parse(attrVal);
             if (!Number.isNaN(parsed)) {
               expires = attrVal;
@@ -204,13 +216,13 @@ export class CookieJar {
             }
             break;
           }
-          case 'secure':
+          case "secure":
             secure = true;
             break;
-          case 'httponly':
+          case "httponly":
             httponly = true;
             break;
-          case 'samesite':
+          case "samesite":
             samesite = attrVal;
             break;
           default:
@@ -259,12 +271,12 @@ export class CookieJar {
    * Returns all matching non-expired cookies for `requestUrl`, ordered
    * longest-path-first (ties broken by creation order per RFC-6265 §5.4).
    */
-  public getCookiesForUrl(requestUrl: URL, nowMs = Date.now()): StoredCookie[] {
+  public getCookiesForUrl(requestUrl: URL, nowMs = Date.now()): Array<StoredCookie> {
     const reqHost = requestUrl.hostname.toLowerCase();
-    const reqPath = requestUrl.pathname || '/';
-    const isHttps = requestUrl.protocol === 'https:';
+    const reqPath = requestUrl.pathname || "/";
+    const isHttps = requestUrl.protocol === "https:";
 
-    const matched: InternalCookie[] = [];
+    const matched: Array<InternalCookie> = [];
     for (const [key, cookie] of this.store.entries()) {
       if (cookie.expiresAtMs !== null && cookie.expiresAtMs <= nowMs) {
         this.store.delete(key);
@@ -301,16 +313,16 @@ export class CookieJar {
   public getCookieHeader(requestUrl: URL, nowMs = Date.now()): string {
     const cookies = this.getCookiesForUrl(requestUrl, nowMs);
     if (cookies.length === 0) {
-      return '';
+      return "";
     }
-    return cookies.map((c) => `${c.name}=${c.coded_value || c.value}`).join('; ');
+    return cookies.map((c) => `${c.name}=${c.coded_value || c.value}`).join("; ");
   }
 
   /**
    * Exports all non-expired cookies in the `2fa-session.json` schema format.
    */
-  public exportCookies(defaultHost: string, nowMs = Date.now()): StoredCookie[] {
-    const out: StoredCookie[] = [];
+  public exportCookies(defaultHost: string, nowMs = Date.now()): Array<StoredCookie> {
+    const out: Array<StoredCookie> = [];
     for (const [key, cookie] of this.store.entries()) {
       if (cookie.expiresAtMs !== null && cookie.expiresAtMs <= nowMs) {
         this.store.delete(key);
@@ -322,12 +334,12 @@ export class CookieJar {
         coded_value: cookie.coded_value || cookie.value,
         domain: cookie.domain || defaultHost.toLowerCase(),
         host_only: Boolean(cookie.host_only),
-        path: cookie.path || '/',
-        expires: cookie.expires || '',
-        max_age: cookie.max_age || '',
+        path: cookie.path || "/",
+        expires: cookie.expires || "",
+        max_age: cookie.max_age || "",
         secure: Boolean(cookie.secure),
         httponly: Boolean(cookie.httponly),
-        samesite: cookie.samesite || '',
+        samesite: cookie.samesite || "",
       });
     }
     return out;
@@ -345,11 +357,11 @@ export class CookieJar {
   ): void {
     if (!Array.isArray(rawCookies) || rawCookies.length === 0) {
       this.clear();
-      throw new Error('Pending 2FA session has no cookies');
+      throw new Error("Pending 2FA session has no cookies");
     }
 
     const baseMs =
-      typeof createdAtSeconds === 'number' &&
+      typeof createdAtSeconds === "number" &&
       Number.isFinite(createdAtSeconds) &&
       createdAtSeconds > 0
         ? createdAtSeconds * 1000
@@ -360,42 +372,42 @@ export class CookieJar {
     try {
       for (const raw of rawCookies) {
         if (!isRecord(raw)) {
-          throw new Error('Invalid cookie entry');
+          throw new Error("Invalid cookie entry");
         }
         const entry = raw;
         const name = entry.name;
         const value = entry.value;
         if (
-          typeof name !== 'string' ||
+          typeof name !== "string" ||
           !name ||
           CONTROL_OR_SEMI_RE.test(name) ||
-          typeof value !== 'string' ||
+          typeof value !== "string" ||
           CONTROL_OR_SEMI_RE.test(value)
         ) {
-          throw new Error('Cookie entry missing valid name/value');
+          throw new Error("Cookie entry missing valid name/value");
         }
 
-        const rawDomain = typeof entry.domain === 'string' ? entry.domain.trim() : '';
-        const host = (rawDomain.replace(/^\.+/, '') || defaultHost).toLowerCase();
+        const rawDomain = typeof entry.domain === "string" ? entry.domain.trim() : "";
+        const host = (rawDomain.replace(/^\.+/, "") || defaultHost).toLowerCase();
         if (!host || INVALID_HOST_RE.test(host)) {
-          throw new Error('Invalid cookie host');
+          throw new Error("Invalid cookie host");
         }
 
-        const rawPath = typeof entry.path === 'string' ? entry.path.trim() : '';
-        const normPath = rawPath.startsWith('/') ? rawPath : rawPath ? `/${rawPath}` : '/';
+        const rawPath = typeof entry.path === "string" ? entry.path.trim() : "";
+        const normPath = rawPath.startsWith("/") ? rawPath : rawPath ? `/${rawPath}` : "/";
         if (CONTROL_OR_SEMI_RE.test(normPath)) {
-          throw new Error('Invalid cookie path');
+          throw new Error("Invalid cookie path");
         }
 
         const rawCoded = entry.coded_value;
         const codedValue =
-          typeof rawCoded === 'string' && rawCoded && !CONTROL_OR_SEMI_RE.test(rawCoded)
+          typeof rawCoded === "string" && rawCoded && !CONTROL_OR_SEMI_RE.test(rawCoded)
             ? rawCoded
             : value;
 
-        const expires = typeof entry.expires === 'string' ? entry.expires : '';
-        const maxAge = typeof entry.max_age === 'string' ? entry.max_age : '';
-        const samesite = typeof entry.samesite === 'string' ? entry.samesite : '';
+        const expires = typeof entry.expires === "string" ? entry.expires : "";
+        const maxAge = typeof entry.max_age === "string" ? entry.max_age : "";
+        const samesite = typeof entry.samesite === "string" ? entry.samesite : "";
         const hostOnly = entry.host_only === false ? false : true;
         const secure = Boolean(entry.secure);
         const httponly = Boolean(entry.httponly);
@@ -437,16 +449,16 @@ export class CookieJar {
       }
 
       if (staged.length === 0) {
-        throw new Error('All persisted cookies expired');
+        throw new Error("All persisted cookies expired");
       }
 
       this.clear();
       for (const { key, entry } of staged) {
         this.store.set(key, entry);
       }
-    } catch (err) {
+    } catch (error) {
       this.clear();
-      throw err;
+      throw error;
     }
   }
 }

@@ -1,61 +1,65 @@
 // SPDX-License-Identifier: Apache-2.0
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import { Logger } from 'homebridge';
-import {
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+import type { Logger } from "homebridge";
+
+import type {
   DiscoveredVehicle,
+  SubaruCommandArgs,
+  SubaruLinkConfig,
+  SubaruRemoteCommand,
+  VehicleTelemetry,
+} from "./settings";
+import {
   extractErrorText,
   formatLogError,
   maskIdentifier,
   parseBoundedNumber,
-  SubaruLinkConfig,
-  SubaruRemoteCommand,
   toScalarString,
-  VehicleTelemetry,
-} from './settings';
+} from "./settings";
+import type { FetchLike, StoredCookie, SubaruWireRecord, VehicleInfo } from "./subarulink";
 import {
   apiConst,
   asRecord,
   AsyncMutex,
   Controller,
   CookieJar,
-  FetchLike,
   IncompleteCredentials,
   InvalidCredentials,
   InvalidPIN,
   isAbortError,
   isRecord,
+  isSubaruError,
   PINLockoutProtect,
   RemoteServiceFailure,
   sc,
-  StoredCookie,
   SUBARULINK_PORT_VERSION,
   SubaruException,
   TwoFactorAcceptedPendingPropagation,
-  VehicleInfo,
   VehicleNotSupported,
-} from './subarulink';
+} from "./subarulink";
 
-const PENDING_2FA_SESSION_FILENAME = '2fa-session.json';
+const PENDING_2FA_SESSION_FILENAME = "2fa-session.json";
 const PENDING_2FA_SESSION_VERSION = 1;
 const PENDING_2FA_SESSION_TTL_SECONDS = 1800;
 const PENDING_2FA_RESEND_SUPPRESS_SECONDS = 600;
 
 const BAD_BINARY_VALUES = new Set<string>([
   ...sc.BAD_BINARY_SENSOR_VALUES.map((v) => String(v).toUpperCase()),
-  'UNKNOWN',
-  'NOT_EQUIPPED',
-  'NONE',
-  '',
+  "UNKNOWN",
+  "NOT_EQUIPPED",
+  "NONE",
+  "",
 ]);
 
 const BAD_NUMERIC_STRINGS = new Set<string>([
-  ...sc.BAD_SENSOR_VALUES.filter((v) => v !== null).map((v) => String(v)),
-  'UNKNOWN',
-  'NOT_EQUIPPED',
-  'NONE',
-  '',
+  ...sc.BAD_SENSOR_VALUES.filter((v) => v !== null).map(String),
+  "UNKNOWN",
+  "NOT_EQUIPPED",
+  "NONE",
+  "",
 ]);
 
 export interface SubaruClientOptions {
@@ -66,13 +70,13 @@ export interface SubaruClientOptions {
 }
 
 export type SubaruInitStatus =
-  | 'connected'
-  | '2fa_required'
-  | '2fa_code_sent'
-  | '2fa_pending'
-  | '2fa_request_failed'
-  | '2fa_failed'
-  | 'failed';
+  | "connected"
+  | "2fa_required"
+  | "2fa_code_sent"
+  | "2fa_pending"
+  | "2fa_request_failed"
+  | "2fa_failed"
+  | "failed";
 
 export interface SubaruInitResult {
   status: SubaruInitStatus;
@@ -95,7 +99,7 @@ interface Pending2faSessionPayload {
   expires_at: number;
   requested_method?: string;
   contact_methods: Record<string, string>;
-  cookies: StoredCookie[];
+  cookies: Array<StoredCookie>;
 }
 
 export function defaultApiHost(country: string): string {
@@ -129,9 +133,9 @@ export function usableContactMethods(methods: unknown): Record<string, string> {
  */
 export function resolveContactMethod(
   requested: string,
-  methods: Record<string, unknown>,
+  methods: Record<string, string | null | undefined>,
 ): string | null {
-  const req = String(requested || '').trim();
+  const req = String(requested || "").trim();
   const usable = usableContactMethods(methods);
   if (!req || Object.keys(usable).length === 0) {
     return null;
@@ -141,7 +145,7 @@ export function resolveContactMethod(
   const entries = Object.entries(usable);
 
   // 1. Exact key match
-  if (Object.prototype.hasOwnProperty.call(usable, req)) {
+  if (Object.hasOwn(usable, req)) {
     return req;
   }
 
@@ -155,13 +159,13 @@ export function resolveContactMethod(
   }
 
   // 3. Dropdown alias: Email (canonical `userName` beats generic email/mail keys or `@` values)
-  if (reqLower === 'email' || reqLower === 'e-mail' || reqLower === 'mail') {
+  if (reqLower === "email" || reqLower === "e-mail" || reqLower === "mail") {
     const passes = [
-      entries.filter(([k]) => k.toLowerCase() === 'username').map(([k]) => k),
+      entries.filter(([k]) => k.toLowerCase() === "username").map(([k]) => k),
       entries
-        .filter(([k]) => k.toLowerCase().includes('email') || k.toLowerCase().includes('mail'))
+        .filter(([k]) => k.toLowerCase().includes("email") || k.toLowerCase().includes("mail"))
         .map(([k]) => k),
-      entries.filter(([, v]) => v.includes('@')).map(([k]) => k),
+      entries.filter(([, v]) => v.includes("@")).map(([k]) => k),
     ];
     for (const matches of passes) {
       if (matches.length === 1) {
@@ -176,18 +180,18 @@ export function resolveContactMethod(
 
   // 4. Dropdown alias: SMS / Phone (canonical `phone` beats generic phone/sms/mobile keys)
   if (
-    reqLower === 'sms' ||
-    reqLower === 'text' ||
-    reqLower === 'phone' ||
-    reqLower === 'mobile' ||
-    reqLower === 'cell'
+    reqLower === "sms" ||
+    reqLower === "text" ||
+    reqLower === "phone" ||
+    reqLower === "mobile" ||
+    reqLower === "cell"
   ) {
     const passes = [
-      entries.filter(([k]) => k.toLowerCase() === 'phone').map(([k]) => k),
+      entries.filter(([k]) => k.toLowerCase() === "phone").map(([k]) => k),
       entries
         .filter(([k]) => {
           const kl = k.toLowerCase();
-          return kl.includes('phone') || kl.includes('sms') || kl.includes('mobile');
+          return kl.includes("phone") || kl.includes("sms") || kl.includes("mobile");
         })
         .map(([k]) => k),
     ];
@@ -206,7 +210,7 @@ export function resolveContactMethod(
 }
 
 export function computeConsumed2faCodeHash(deviceId: number, code: string): string {
-  return crypto.createHash('sha256').update(`${deviceId}:${code.trim()}`).digest('hex');
+  return crypto.createHash("sha256").update(`${deviceId}:${code.trim()}`).digest("hex");
 }
 
 function writeJsonFileAtomic0600(filePath: string, payload: unknown): void {
@@ -214,7 +218,7 @@ function writeJsonFileAtomic0600(filePath: string, payload: unknown): void {
   if (dir) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
   let fd: number | undefined;
   try {
     fd = fs.openSync(
@@ -222,12 +226,12 @@ function writeJsonFileAtomic0600(filePath: string, payload: unknown): void {
       fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL,
       0o600,
     );
-    fs.writeFileSync(fd, JSON.stringify(payload, null, 2), 'utf8');
+    fs.writeFileSync(fd, JSON.stringify(payload, null, 2), "utf8");
     fs.closeSync(fd);
     fd = undefined;
     fs.chmodSync(tmpPath, 0o600);
     fs.renameSync(tmpPath, filePath);
-  } catch (err) {
+  } catch (error) {
     if (fd !== undefined) {
       try {
         fs.closeSync(fd);
@@ -240,21 +244,23 @@ function writeJsonFileAtomic0600(filePath: string, payload: unknown): void {
     } catch {
       // Ignore cleanup error
     }
-    throw err;
+    throw error;
   }
 }
 
-function firstValid(...candidates: unknown[]): unknown {
+type ScalarTelemetryValue = string | number | boolean;
+
+function firstValid(...candidates: Array<unknown>): ScalarTelemetryValue | null {
   for (const val of candidates) {
-    if (val === null || val === undefined) {
+    if (typeof val !== "string" && typeof val !== "number" && typeof val !== "boolean") {
       continue;
     }
-    const scalar = toScalarString(val);
-    if (scalar === null || BAD_NUMERIC_STRINGS.has(scalar.trim().toUpperCase())) {
+    const scalar = String(val);
+    if (BAD_NUMERIC_STRINGS.has(scalar.trim().toUpperCase())) {
       continue;
     }
     if (
-      ((typeof val === 'string' || typeof val === 'number') &&
+      ((typeof val === "string" || typeof val === "number") &&
         sc.BAD_SENSOR_VALUES.includes(val)) ||
       sc.BAD_SENSOR_VALUES.includes(scalar)
     ) {
@@ -266,10 +272,10 @@ function firstValid(...candidates: unknown[]): unknown {
 }
 
 function toFiniteNumber(val: unknown): number | null {
-  if (val === null || val === undefined || typeof val === 'boolean') {
+  if (val === null || val === undefined || typeof val === "boolean") {
     return null;
   }
-  if (typeof val === 'string' && val.trim() === '') {
+  if (typeof val === "string" && val.trim() === "") {
     return null;
   }
   const num = Number(val);
@@ -279,26 +285,26 @@ function toFiniteNumber(val: unknown): number | null {
 function isTransientAuthOrGatewayError(err: unknown): boolean {
   if (
     isAbortError(err) ||
-    err instanceof IncompleteCredentials ||
-    err instanceof InvalidCredentials ||
-    err instanceof InvalidPIN ||
-    err instanceof PINLockoutProtect ||
-    err instanceof RemoteServiceFailure ||
-    err instanceof TwoFactorAcceptedPendingPropagation ||
-    err instanceof VehicleNotSupported
+    isSubaruError(err, IncompleteCredentials) ||
+    isSubaruError(err, InvalidCredentials) ||
+    isSubaruError(err, InvalidPIN) ||
+    isSubaruError(err, PINLockoutProtect) ||
+    isSubaruError(err, RemoteServiceFailure) ||
+    isSubaruError(err, TwoFactorAcceptedPendingPropagation) ||
+    isSubaruError(err, VehicleNotSupported)
   ) {
     return false;
   }
-  const raw = (extractErrorText(err) ?? '').toUpperCase();
+  const raw = (extractErrorText(err) ?? "").toUpperCase();
   return (
-    raw.includes('HTTP 401') ||
-    raw.includes('HTTP 403') ||
-    raw.includes('HTTP 500') ||
-    raw.includes('HTTP 502') ||
-    raw.includes('HTTP 503') ||
-    raw.includes('HTTP 504') ||
-    raw.includes('VALIDATESESSION') ||
-    raw.includes('SESSION')
+    raw.includes("HTTP 401") ||
+    raw.includes("HTTP 403") ||
+    raw.includes("HTTP 500") ||
+    raw.includes("HTTP 502") ||
+    raw.includes("HTTP 503") ||
+    raw.includes("HTTP 504") ||
+    raw.includes("VALIDATESESSION") ||
+    raw.includes("SESSION")
   );
 }
 
@@ -328,8 +334,8 @@ export class SubaruClient {
     storagePath: string,
     options?: SubaruClientOptions,
   ) {
-    this.subaruStorageDir = path.join(storagePath, 'subarulink');
-    this.stateFilePath = path.join(this.subaruStorageDir, 'subarulink.cfg');
+    this.subaruStorageDir = path.join(storagePath, "subarulink");
+    this.stateFilePath = path.join(this.subaruStorageDir, "subarulink.cfg");
     this.twoFactorSessionFilePath = path.join(this.subaruStorageDir, PENDING_2FA_SESSION_FILENAME);
     this.options = options;
   }
@@ -342,12 +348,12 @@ export class SubaruClient {
     return this.activeCommands > 0;
   }
 
-  private readStateFile(): Record<string, unknown> | null {
+  private readStateFile(): SubaruWireRecord | null {
     if (!fs.existsSync(this.stateFilePath)) {
       return null;
     }
     try {
-      const parsed: unknown = JSON.parse(fs.readFileSync(this.stateFilePath, 'utf8'));
+      const parsed: unknown = JSON.parse(fs.readFileSync(this.stateFilePath, "utf8"));
       return isRecord(parsed) ? parsed : null;
     } catch {
       return null;
@@ -356,7 +362,7 @@ export class SubaruClient {
 
   private resolveDeviceId(): number {
     if (
-      typeof this.config.deviceId === 'number' &&
+      typeof this.config.deviceId === "number" &&
       Number.isInteger(this.config.deviceId) &&
       this.config.deviceId > 0
     ) {
@@ -380,7 +386,7 @@ export class SubaruClient {
     if (!saved || Number(saved.device_id) !== deviceId) {
       return null;
     }
-    return typeof saved.consumed_2fa_code_hash === 'string' && saved.consumed_2fa_code_hash
+    return typeof saved.consumed_2fa_code_hash === "string" && saved.consumed_2fa_code_hash
       ? saved.consumed_2fa_code_hash
       : null;
   }
@@ -392,28 +398,28 @@ export class SubaruClient {
         ? consumedCodeHash
         : existing &&
             Number(existing.device_id) === deviceId &&
-            typeof existing.consumed_2fa_code_hash === 'string'
+            typeof existing.consumed_2fa_code_hash === "string"
           ? existing.consumed_2fa_code_hash
           : null;
 
     const country = String(this.config.country ?? sc.COUNTRY_USA).toUpperCase();
-    const cfgPayload: Record<string, unknown> = {
+    const cfgPayload: SubaruWireRecord = {
       country,
-      username: String(this.config.username ?? ''),
-      password: String(this.config.password ?? ''),
-      pin: String(this.config.pin ?? ''),
+      username: String(this.config.username ?? ""),
+      password: String(this.config.password ?? ""),
+      pin: String(this.config.pin ?? ""),
       device_id: deviceId,
-      device_name: String(this.config.deviceName ?? 'homebridge-subarulink'),
-      save_creds: 'Y',
+      device_name: String(this.config.deviceName ?? "homebridge-subarulink"),
+      save_creds: "Y",
     };
 
-    const configuredVin = String(this.config.vin ?? '')
+    const configuredVin = String(this.config.vin ?? "")
       .trim()
       .toUpperCase();
     if (configuredVin) {
       cfgPayload.default_vin = configuredVin;
     }
-    const defaultPreset = String(this.config.defaultPreset ?? '').trim();
+    const defaultPreset = String(this.config.defaultPreset ?? "").trim();
     if (defaultPreset) {
       cfgPayload.remote_start_preset = defaultPreset;
     }
@@ -423,18 +429,19 @@ export class SubaruClient {
 
     try {
       writeJsonFileAtomic0600(this.stateFilePath, cfgPayload);
-    } catch (err) {
-      this.log.debug(`Could not write state file: ${formatLogError(err)}`);
+    } catch (error) {
+      this.log.debug(`Could not write state file: ${formatLogError(error)}`);
     }
   }
 
   private clearPending2faSession(): void {
     try {
       fs.unlinkSync(this.twoFactorSessionFilePath);
-    } catch (err: unknown) {
-      const code = typeof err === 'object' && err !== null && 'code' in err ? err.code : undefined;
-      if (code !== 'ENOENT') {
-        this.log.debug(`Could not remove pending 2FA session file: ${formatLogError(err)}`);
+    } catch (error: unknown) {
+      const code =
+        typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+      if (code !== "ENOENT") {
+        this.log.debug(`Could not remove pending 2FA session file: ${formatLogError(error)}`);
       }
     }
   }
@@ -472,9 +479,9 @@ export class SubaruClient {
     try {
       writeJsonFileAtomic0600(this.twoFactorSessionFilePath, payload);
       return true;
-    } catch (err) {
+    } catch (error) {
       this.clearPending2faSession();
-      this.log.debug(`Could not persist pending 2FA session: ${formatLogError(err)}`);
+      this.log.debug(`Could not persist pending 2FA session: ${formatLogError(error)}`);
       return false;
     }
   }
@@ -488,49 +495,49 @@ export class SubaruClient {
       return null;
     }
     try {
-      const parsed: unknown = JSON.parse(fs.readFileSync(this.twoFactorSessionFilePath, 'utf8'));
+      const parsed: unknown = JSON.parse(fs.readFileSync(this.twoFactorSessionFilePath, "utf8"));
 
       if (!isRecord(parsed)) {
-        throw new Error('Pending 2FA session payload must be an object');
+        throw new Error("Pending 2FA session payload must be an object");
       }
       if (parsed.version !== PENDING_2FA_SESSION_VERSION) {
-        throw new Error('Unsupported pending 2FA session version');
+        throw new Error("Unsupported pending 2FA session version");
       }
       const expiresAt = Number(parsed.expires_at);
       const nowSec = this.nowMs() / 1000;
       if (!Number.isFinite(expiresAt) || expiresAt <= nowSec) {
-        throw new Error('Pending 2FA session expired');
+        throw new Error("Pending 2FA session expired");
       }
-      const storedUsername = toScalarString(parsed.username) ?? '';
-      const storedCountry = toScalarString(parsed.country) ?? '';
+      const storedUsername = toScalarString(parsed.username) ?? "";
+      const storedCountry = toScalarString(parsed.country) ?? "";
       const storedDeviceId = Number(parsed.device_id);
       if (
         storedUsername.trim().toLowerCase() !== username.trim().toLowerCase() ||
         storedCountry.trim().toUpperCase() !== country.toUpperCase() ||
         storedDeviceId !== deviceId
       ) {
-        throw new Error('Pending 2FA session identity mismatch');
+        throw new Error("Pending 2FA session identity mismatch");
       }
       if (!Array.isArray(parsed.cookies) || parsed.cookies.length === 0) {
-        throw new Error('Pending 2FA session has no cookies');
+        throw new Error("Pending 2FA session has no cookies");
       }
-      const cookies: StoredCookie[] = [];
+      const cookies: Array<StoredCookie> = [];
       for (const c of parsed.cookies) {
-        if (!isRecord(c) || typeof c.name !== 'string' || typeof c.value !== 'string') {
-          throw new Error('Pending 2FA session cookie is malformed');
+        if (!isRecord(c) || typeof c.name !== "string" || typeof c.value !== "string") {
+          throw new Error("Pending 2FA session cookie is malformed");
         }
         cookies.push({
           name: c.name,
           value: c.value,
-          coded_value: typeof c.coded_value === 'string' ? c.coded_value : c.value,
-          domain: typeof c.domain === 'string' ? c.domain : '',
+          coded_value: typeof c.coded_value === "string" ? c.coded_value : c.value,
+          domain: typeof c.domain === "string" ? c.domain : "",
           host_only: Boolean(c.host_only),
-          path: typeof c.path === 'string' ? c.path : '/',
-          expires: typeof c.expires === 'string' ? c.expires : '',
-          max_age: typeof c.max_age === 'string' ? c.max_age : '',
+          path: typeof c.path === "string" ? c.path : "/",
+          expires: typeof c.expires === "string" ? c.expires : "",
+          max_age: typeof c.max_age === "string" ? c.max_age : "",
           secure: Boolean(c.secure),
           httponly: Boolean(c.httponly),
-          samesite: typeof c.samesite === 'string' ? c.samesite : '',
+          samesite: typeof c.samesite === "string" ? c.samesite : "",
         });
       }
       return {
@@ -541,7 +548,7 @@ export class SubaruClient {
         created_at: Number(parsed.created_at) || 0,
         expires_at: expiresAt,
         requested_method:
-          typeof parsed.requested_method === 'string' ? parsed.requested_method : undefined,
+          typeof parsed.requested_method === "string" ? parsed.requested_method : undefined,
         contact_methods: usableContactMethods(parsed.contact_methods),
         cookies,
       };
@@ -577,7 +584,7 @@ export class SubaruClient {
       return {
         contactMethods: usableContactMethods(payload.contact_methods),
         requestedMethod:
-          typeof payload.requested_method === 'string' && payload.requested_method.trim()
+          typeof payload.requested_method === "string" && payload.requested_method.trim()
             ? payload.requested_method.trim()
             : undefined,
         createdAt: Number(payload.created_at) || 0,
@@ -592,7 +599,7 @@ export class SubaruClient {
   private formatContactMethods(methods: unknown): string {
     const usable = usableContactMethods(methods);
     const entries = Object.entries(usable).map(([k, v]) => `${k} ("${v}")`);
-    return entries.length > 0 ? entries.join(', ') : '(none)';
+    return entries.length > 0 ? entries.join(", ") : "(none)";
   }
 
   private noticeLegacyPythonRuntime(): void {
@@ -600,7 +607,7 @@ export class SubaruClient {
       return;
     }
     this.legacyRuntimeNoticed = true;
-    const legacyRuntimeDir = path.join(this.subaruStorageDir, '.runtime');
+    const legacyRuntimeDir = path.join(this.subaruStorageDir, ".runtime");
     try {
       if (fs.existsSync(legacyRuntimeDir)) {
         this.log.info(
@@ -625,23 +632,23 @@ export class SubaruClient {
         this.abortController = new AbortController();
       }
 
-      const username = String(this.config.username ?? '');
-      const password = String(this.config.password ?? '');
-      const pin = String(this.config.pin ?? '');
+      const username = String(this.config.username ?? "");
+      const password = String(this.config.password ?? "");
+      const pin = String(this.config.pin ?? "");
       const country = String(this.config.country ?? sc.COUNTRY_USA).toUpperCase();
       const deviceId = this.resolveDeviceId();
-      const deviceName = String(this.config.deviceName ?? 'homebridge-subarulink');
+      const deviceName = String(this.config.deviceName ?? "homebridge-subarulink");
       const fetchMinutes = parseBoundedNumber(this.config.fetchIntervalMinutes, 15, 5, 1440);
       const fetchIntervalSeconds = Math.max(60, fetchMinutes * 60 - 30);
-      const updateMinutes = parseBoundedNumber(this.config.updateIntervalMinutes, 0, 0, 10080);
+      const updateMinutes = parseBoundedNumber(this.config.updateIntervalMinutes, 0, 0, 10_080);
       const updateIntervalSeconds =
         updateMinutes > 0 ? Math.max(300, updateMinutes * 60) : sc.POLL_INTERVAL;
 
       this.persistStateFile(deviceId);
 
       const consumedHash = this.readConsumed2faCodeHash(deviceId);
-      const rawTwoFaCode = String(this.config.twoFactorCode ?? '').trim();
-      const rawTwoFaMethod = String(this.config.twoFactorContactMethod ?? '').trim();
+      const rawTwoFaCode = String(this.config.twoFactorCode ?? "").trim();
+      const rawTwoFaMethod = String(this.config.twoFactorContactMethod ?? "").trim();
 
       // Ignore stale already-consumed 2FA codes BEFORE pre-connect verification so a revoked
       // device never burns a MySubaru OTP attempt with an old code left in config.json.
@@ -649,13 +656,13 @@ export class SubaruClient {
         Boolean(rawTwoFaCode) &&
         Boolean(consumedHash) &&
         computeConsumed2faCodeHash(deviceId, rawTwoFaCode) === consumedHash;
-      const effectiveTwoFaCode = isConsumedCode ? '' : rawTwoFaCode;
+      const effectiveTwoFaCode = isConsumedCode ? "" : rawTwoFaCode;
 
       const signal = this.abortController.signal;
       const ensureNotStopped = () => {
         if (this.stopping || signal.aborted) {
-          const err = new Error('Operation aborted');
-          err.name = 'AbortError';
+          const err = new Error("Operation aborted");
+          err.name = "AbortError";
           throw err;
         }
       };
@@ -684,11 +691,11 @@ export class SubaruClient {
           if (!/^[0-9]{6}$/.test(effectiveTwoFaCode)) {
             cookieJar.clear();
             return {
-              status: '2fa_failed',
+              status: "2fa_failed",
               deviceId,
               deviceRegistered: false,
               contactMethods: pendingMeta.contactMethods,
-              message: '2FA verification code must be 6 digits.',
+              message: "2FA verification code must be 6 digits.",
             };
           }
 
@@ -696,25 +703,25 @@ export class SubaruClient {
           try {
             preConnectOk = await ctrl.submitAuthCode(effectiveTwoFaCode);
             ensureNotStopped();
-          } catch (err) {
-            if (isAbortError(err) || err instanceof InvalidCredentials) {
-              throw err;
+          } catch (error) {
+            if (isAbortError(error) || isSubaruError(error, InvalidCredentials)) {
+              throw error;
             }
-            if (err instanceof TwoFactorAcceptedPendingPropagation) {
+            if (isSubaruError(error, TwoFactorAcceptedPendingPropagation)) {
               this.persistStateFile(
                 deviceId,
                 computeConsumed2faCodeHash(deviceId, effectiveTwoFaCode),
               );
               this.clearPending2faSession();
               return {
-                status: 'failed',
+                status: "failed",
                 deviceId,
                 deviceRegistered: false,
-                message: err.message,
+                message: error.message,
               };
             }
             this.log.debug(
-              `Pre-connect 2FA verify fell back to fresh login: ${formatLogError(err)}`,
+              `Pre-connect 2FA verify fell back to fresh login: ${formatLogError(error)}`,
             );
             cookieJar.clear();
             deferClearSession = true;
@@ -730,21 +737,21 @@ export class SubaruClient {
             ensureNotStopped();
             this.initialized = Boolean(connected);
             return {
-              status: this.initialized ? 'connected' : 'failed',
+              status: this.initialized ? "connected" : "failed",
               deviceId,
               deviceRegistered: true,
               version: SUBARULINK_PORT_VERSION,
-              message: '2FA code accepted and device registered!',
+              message: "2FA code accepted and device registered!",
             };
           }
 
           if (preConnectOk === false) {
             return {
-              status: '2fa_failed',
+              status: "2fa_failed",
               deviceId,
               deviceRegistered: false,
               contactMethods: pendingMeta.contactMethods,
-              message: 'Submitted 2FA code was rejected by MySubaru.',
+              message: "Submitted 2FA code was rejected by MySubaru.",
             };
           }
         }
@@ -762,38 +769,38 @@ export class SubaruClient {
         if (effectiveTwoFaCode) {
           if (!/^[0-9]{6}$/.test(effectiveTwoFaCode)) {
             return {
-              status: '2fa_failed',
+              status: "2fa_failed",
               deviceId,
               deviceRegistered: false,
               contactMethods,
-              message: '2FA verification code must be 6 digits.',
+              message: "2FA verification code must be 6 digits.",
             };
           }
 
-          let ok = false;
-          let failMsg = 'Submitted 2FA code was rejected by MySubaru.';
+          let ok: boolean;
+          let failMsg = "Submitted 2FA code was rejected by MySubaru.";
           try {
             ok = await ctrl.submitAuthCode(effectiveTwoFaCode);
             ensureNotStopped();
-          } catch (err) {
-            if (isAbortError(err) || err instanceof InvalidCredentials) {
-              throw err;
+          } catch (error) {
+            if (isAbortError(error) || isSubaruError(error, InvalidCredentials)) {
+              throw error;
             }
-            if (err instanceof TwoFactorAcceptedPendingPropagation) {
+            if (isSubaruError(error, TwoFactorAcceptedPendingPropagation)) {
               this.persistStateFile(
                 deviceId,
                 computeConsumed2faCodeHash(deviceId, effectiveTwoFaCode),
               );
               this.clearPending2faSession();
               return {
-                status: 'failed',
+                status: "failed",
                 deviceId,
                 deviceRegistered: false,
-                message: err.message,
+                message: error.message,
               };
             }
             ok = false;
-            failMsg = `Failed to submit 2FA verification code: ${formatLogError(err)}`;
+            failMsg = `Failed to submit 2FA verification code: ${formatLogError(error)}`;
           }
 
           if (ok) {
@@ -806,16 +813,16 @@ export class SubaruClient {
             ensureNotStopped();
             this.initialized = Boolean(connected);
             return {
-              status: this.initialized ? 'connected' : 'failed',
+              status: this.initialized ? "connected" : "failed",
               deviceId,
               deviceRegistered: true,
               version: SUBARULINK_PORT_VERSION,
-              message: '2FA code accepted and device registered!',
+              message: "2FA code accepted and device registered!",
             };
           }
 
           return {
-            status: '2fa_failed',
+            status: "2fa_failed",
             deviceId,
             deviceRegistered: false,
             contactMethods,
@@ -828,7 +835,7 @@ export class SubaruClient {
           if (!resolvedMethod) {
             this.clearPending2faSession();
             return {
-              status: '2fa_request_failed',
+              status: "2fa_request_failed",
               deviceId,
               deviceRegistered: false,
               contactMethods,
@@ -847,31 +854,31 @@ export class SubaruClient {
             nowSec - Number(existingPending.created_at || 0) < PENDING_2FA_RESEND_SUPPRESS_SECONDS
           ) {
             return {
-              status: '2fa_pending',
+              status: "2fa_pending",
               deviceId,
               deviceRegistered: false,
               contactMethods,
               requestedMethod: resolvedMethod,
-              requestedDestination: String(contactMethods[resolvedMethod] ?? ''),
+              requestedDestination: String(contactMethods[resolvedMethod] ?? ""),
             };
           }
 
-          let reqOk = false;
+          let reqOk: boolean;
           try {
             reqOk = await ctrl.requestAuthCode(resolvedMethod);
             ensureNotStopped();
-          } catch (err) {
-            if (isAbortError(err)) {
-              throw err;
+          } catch (error) {
+            if (isAbortError(error)) {
+              throw error;
             }
             this.clearPending2faSession();
             return {
-              status: '2fa_request_failed',
+              status: "2fa_request_failed",
               deviceId,
               deviceRegistered: false,
               contactMethods,
               requestedMethod: resolvedMethod,
-              message: `Failed to request 2FA verification code via "${resolvedMethod}": ${formatLogError(err)}`,
+              message: `Failed to request 2FA verification code via "${resolvedMethod}": ${formatLogError(error)}`,
             };
           }
 
@@ -884,19 +891,19 @@ export class SubaruClient {
               contactMethods,
             );
             return {
-              status: '2fa_code_sent',
+              status: "2fa_code_sent",
               deviceId,
               deviceRegistered: false,
               contactMethods,
               requestedMethod: resolvedMethod,
-              requestedDestination: String(contactMethods[resolvedMethod] ?? ''),
+              requestedDestination: String(contactMethods[resolvedMethod] ?? ""),
               sessionPersisted: sessionSaved,
             };
           }
 
           this.clearPending2faSession();
           return {
-            status: '2fa_request_failed',
+            status: "2fa_request_failed",
             deviceId,
             deviceRegistered: false,
             contactMethods,
@@ -908,7 +915,7 @@ export class SubaruClient {
         // Empty contact method acts as reset / resend escape hatch
         this.clearPending2faSession();
         return {
-          status: '2fa_required',
+          status: "2fa_required",
           deviceId,
           deviceRegistered: false,
           contactMethods,
@@ -919,7 +926,7 @@ export class SubaruClient {
       ensureNotStopped();
       this.initialized = Boolean(connected);
       return {
-        status: this.initialized ? 'connected' : 'failed',
+        status: this.initialized ? "connected" : "failed",
         deviceId,
         deviceRegistered: true,
         version: SUBARULINK_PORT_VERSION,
@@ -935,60 +942,60 @@ export class SubaruClient {
     try {
       const result = await this.initialize();
 
-      if (result.status === '2fa_required') {
+      if (result.status === "2fa_required") {
         this.log.warn(
           `MySubaru 2FA is required for Device ID ${maskIdentifier(result.deviceId)}. Available contact methods: ${this.formatContactMethods(result.contactMethods)}. Select "Email" or "SMS / Phone" under "2FA Contact Method" in plugin settings and restart Homebridge.`,
         );
         return { ready: false, retryable: false };
       }
 
-      if (result.status === '2fa_request_failed') {
+      if (result.status === "2fa_request_failed") {
         this.log.error(
-          `${result.message || 'Failed to request MySubaru 2FA verification code.'} Available contact methods: ${this.formatContactMethods(result.contactMethods)}. Select "Email" or "SMS / Phone" under "2FA Contact Method" in plugin settings and restart Homebridge.`,
+          `${result.message || "Failed to request MySubaru 2FA verification code."} Available contact methods: ${this.formatContactMethods(result.contactMethods)}. Select "Email" or "SMS / Phone" under "2FA Contact Method" in plugin settings and restart Homebridge.`,
         );
         return { ready: false, retryable: false };
       }
 
-      if (result.status === '2fa_code_sent') {
+      if (result.status === "2fa_code_sent") {
         const dest = result.requestedDestination?.trim()
           ? ` (${result.requestedDestination.trim()})`
-          : '';
+          : "";
         this.log.warn(
-          `MySubaru 2FA verification code sent via "${result.requestedMethod ?? 'unknown'}"${dest}. Enter the 6-digit code under "2FA 6-Digit Verification Code" in plugin settings and restart Homebridge promptly.`,
+          `MySubaru 2FA verification code sent via "${result.requestedMethod ?? "unknown"}"${dest}. Enter the 6-digit code under "2FA 6-Digit Verification Code" in plugin settings and restart Homebridge promptly.`,
         );
         if (result.sessionPersisted === false) {
           this.log.warn(
-            'Temporary 2FA session cookies could not be persisted to Homebridge storage; verification after restart will fall back to a fresh login.',
+            "Temporary 2FA session cookies could not be persisted to Homebridge storage; verification after restart will fall back to a fresh login.",
           );
         }
         return { ready: false, retryable: false };
       }
 
-      if (result.status === '2fa_pending') {
+      if (result.status === "2fa_pending") {
         const dest = result.requestedDestination?.trim()
           ? ` (${result.requestedDestination.trim()})`
-          : '';
+          : "";
         this.log.warn(
-          `A MySubaru 2FA code was recently requested via "${result.requestedMethod ?? 'unknown'}"${dest}. Enter the 6-digit code in plugin settings and restart. To request a fresh code, set "2FA Contact Method" to "Not Set (Default)", restart, then re-select Email or SMS.`,
+          `A MySubaru 2FA code was recently requested via "${result.requestedMethod ?? "unknown"}"${dest}. Enter the 6-digit code in plugin settings and restart. To request a fresh code, set "2FA Contact Method" to "Not Set (Default)", restart, then re-select Email or SMS.`,
         );
         return { ready: false, retryable: false };
       }
 
-      if (result.status === '2fa_failed') {
+      if (result.status === "2fa_failed") {
         const methodsText = this.formatContactMethods(result.contactMethods);
         const suffix =
-          methodsText !== '(none)' ? ` Available contact methods: ${methodsText}.` : '';
+          methodsText !== "(none)" ? ` Available contact methods: ${methodsText}.` : "";
         this.log.error(
-          `${result.message || '2FA verification failed.'}${suffix} Fix any typo in "2FA 6-Digit Verification Code" and restart, or set "2FA Contact Method" to "Not Set (Default)" and restart to request a fresh code.`,
+          `${result.message || "2FA verification failed."}${suffix} Fix any typo in "2FA 6-Digit Verification Code" and restart, or set "2FA Contact Method" to "Not Set (Default)" and restart to request a fresh code.`,
         );
         return { ready: false, retryable: false };
       }
 
-      if (result.status !== 'connected') {
-        this.log.error(result.message || 'Failed to connect to MySubaru API.');
+      if (result.status !== "connected") {
+        this.log.error(result.message || "Failed to connect to MySubaru API.");
         return {
           ready: false,
-          retryable: !result.message?.includes('did not propagate'),
+          retryable: !result.message?.includes("did not propagate"),
         };
       }
 
@@ -996,18 +1003,18 @@ export class SubaruClient {
         `Connected to MySubaru API (v${result.version ?? SUBARULINK_PORT_VERSION}, Device ID: ${maskIdentifier(result.deviceId)})`,
       );
       return { ready: true, retryable: false };
-    } catch (err) {
-      if (isAbortError(err) && this.stopping) {
-        this.log.debug('MySubaru startup aborted during Homebridge shutdown.');
+    } catch (error) {
+      if (isAbortError(error) && this.stopping) {
+        this.log.debug("MySubaru startup aborted during Homebridge shutdown.");
         return { ready: false, retryable: false };
       }
-      this.log.error(`Failed to initialize MySubaru client: ${formatLogError(err)}`);
+      this.log.error(`Failed to initialize MySubaru client: ${formatLogError(error)}`);
       const retryable = !(
-        err instanceof InvalidCredentials ||
-        err instanceof IncompleteCredentials ||
-        err instanceof InvalidPIN ||
-        err instanceof PINLockoutProtect ||
-        err instanceof VehicleNotSupported
+        isSubaruError(error, InvalidCredentials) ||
+        isSubaruError(error, IncompleteCredentials) ||
+        isSubaruError(error, InvalidPIN) ||
+        isSubaruError(error, PINLockoutProtect) ||
+        isSubaruError(error, VehicleNotSupported)
       );
       return { ready: false, retryable };
     }
@@ -1031,7 +1038,7 @@ export class SubaruClient {
     message?: string;
   }> {
     if (!this.ctrl) {
-      throw new SubaruException('Controller not initialized');
+      throw new SubaruException("Controller not initialized");
     }
     const contactMethods = usableContactMethods(this.ctrl.contactMethods);
     const resolved = resolveContactMethod(contactMethodInput, contactMethods);
@@ -1051,7 +1058,7 @@ export class SubaruClient {
         return {
           success: true,
           contactMethod: resolved,
-          destination: String(contactMethods[resolved] ?? ''),
+          destination: String(contactMethods[resolved] ?? ""),
           contactMethods,
         };
       }
@@ -1062,13 +1069,13 @@ export class SubaruClient {
         contactMethods,
         message: `MySubaru rejected the 2FA verification code request for "${resolved}".`,
       };
-    } catch (err) {
+    } catch (error) {
       this.clearPending2faSession();
       return {
         success: false,
         contactMethod: resolved,
         contactMethods,
-        message: `Failed to request 2FA verification code via "${resolved}": ${formatLogError(err)}`,
+        message: `Failed to request 2FA verification code via "${resolved}": ${formatLogError(error)}`,
       };
     }
   }
@@ -1082,14 +1089,14 @@ export class SubaruClient {
     message?: string;
   }> {
     if (!this.ctrl) {
-      throw new SubaruException('Controller not initialized');
+      throw new SubaruException("Controller not initialized");
     }
-    const code = String(codeInput ?? '').trim();
+    const code = String(codeInput ?? "").trim();
     if (!/^[0-9]{6}$/.test(code)) {
       return {
         success: false,
         deviceRegistered: false,
-        message: '2FA verification code must be 6 digits.',
+        message: "2FA verification code must be 6 digits.",
       };
     }
 
@@ -1109,23 +1116,23 @@ export class SubaruClient {
       return {
         success: false,
         deviceRegistered: false,
-        message: 'Submitted 2FA code was rejected by MySubaru.',
+        message: "Submitted 2FA code was rejected by MySubaru.",
       };
-    } catch (err) {
+    } catch (error) {
       return {
         success: false,
         deviceRegistered: false,
-        message: `Failed to submit 2FA verification code: ${formatLogError(err)}`,
+        message: `Failed to submit 2FA verification code: ${formatLogError(error)}`,
       };
     }
   }
 
   private ensureReady(): Controller {
     if (this.stopping) {
-      throw new SubaruException('SubaruClient is shutting down');
+      throw new SubaruException("SubaruClient is shutting down");
     }
     if (!this.ctrl || !this.initialized) {
-      throw new SubaruException('MySubaru controller is not initialized');
+      throw new SubaruException("MySubaru controller is not initialized");
     }
     return this.ctrl;
   }
@@ -1134,41 +1141,41 @@ export class SubaruClient {
     const epochBefore = this.ctrl?.getSessionEpoch();
     try {
       return await fn();
-    } catch (err) {
-      if (this.ctrl && !this.stopping && isTransientAuthOrGatewayError(err)) {
+    } catch (error) {
+      if (this.ctrl && !this.stopping && isTransientAuthOrGatewayError(error)) {
         this.log.debug(
-          `Transient MySubaru session/gateway error (${formatLogError(err)}); resetting session and retrying once...`,
+          `Transient MySubaru session/gateway error (${formatLogError(error)}); resetting session and retrying once...`,
         );
         await this.ctrl.resetSessionIfEpoch(epochBefore);
         return await fn();
       }
-      throw err;
+      throw error;
     }
   }
 
-  public async discoverVehicles(): Promise<DiscoveredVehicle[]> {
+  public async discoverVehicles(): Promise<Array<DiscoveredVehicle>> {
     const ctrl = this.ensureReady();
     const vins = ctrl.getVehicles();
-    const vehicles: DiscoveredVehicle[] = [];
+    const vehicles: Array<DiscoveredVehicle> = [];
 
     for (const vin of vins) {
       const hasRes = ctrl.getResStatus(vin);
       const isEv = ctrl.getEvStatus(vin);
-      let presets: string[] = [];
+      let presets: Array<string> = [];
       if (hasRes || isEv) {
         try {
           presets = await ctrl.listClimatePresetNames(vin);
         } catch {
-          presets = ['Full Heat', 'Full Cool', 'Auto'];
+          presets = ["Full Heat", "Full Cool", "Auto"];
         }
       }
 
       vehicles.push({
         vin,
         name: ctrl.vinToName(vin) || `Subaru ${vin.slice(-6)}`,
-        model_year: ctrl.getModelYear(vin) || '2024',
-        model_name: ctrl.getModelName(vin) || 'Subaru',
-        api_gen: ctrl.getApiGen(vin) || 'g2',
+        model_year: ctrl.getModelYear(vin) || "2024",
+        model_name: ctrl.getModelName(vin) || "Subaru",
+        api_gen: ctrl.getApiGen(vin) || "g2",
         is_ev: isEv,
         has_remote: ctrl.getRemoteStatus(vin),
         has_res: hasRes,
@@ -1224,7 +1231,7 @@ export class SubaruClient {
   }
 
   private extractBinaryMap(
-    status: Record<string, unknown>,
+    status: SubaruWireRecord,
     specs: ReadonlyArray<readonly [string, string]>,
   ): Record<string, string> {
     const out: Record<string, string> = {};
@@ -1244,33 +1251,33 @@ export class SubaruClient {
     ctrl: Controller,
     vin: string,
     info: VehicleInfo,
-    presets: string[],
+    presets: Array<string>,
   ): VehicleTelemetry {
     const status = info.vehicle_status ?? {};
 
     const doors = this.extractBinaryMap(status, [
-      [sc.DOOR_FRONT_LEFT_POSITION, 'front_left_door'],
-      [sc.DOOR_FRONT_RIGHT_POSITION, 'front_right_door'],
-      [sc.DOOR_REAR_LEFT_POSITION, 'rear_left_door'],
-      [sc.DOOR_REAR_RIGHT_POSITION, 'rear_right_door'],
-      [sc.DOOR_BOOT_POSITION, 'boot'],
-      [sc.DOOR_ENGINE_HOOD_POSITION, 'hood'],
+      [sc.DOOR_FRONT_LEFT_POSITION, "front_left_door"],
+      [sc.DOOR_FRONT_RIGHT_POSITION, "front_right_door"],
+      [sc.DOOR_REAR_LEFT_POSITION, "rear_left_door"],
+      [sc.DOOR_REAR_RIGHT_POSITION, "rear_right_door"],
+      [sc.DOOR_BOOT_POSITION, "boot"],
+      [sc.DOOR_ENGINE_HOOD_POSITION, "hood"],
     ]);
 
     const windows = this.extractBinaryMap(status, [
-      [sc.WINDOW_FRONT_LEFT_STATUS, 'front_left_window'],
-      [sc.WINDOW_FRONT_RIGHT_STATUS, 'front_right_window'],
-      [sc.WINDOW_REAR_LEFT_STATUS, 'rear_left_window'],
-      [sc.WINDOW_REAR_RIGHT_STATUS, 'rear_right_window'],
-      [sc.WINDOW_SUNROOF_STATUS, 'sunroof'],
+      [sc.WINDOW_FRONT_LEFT_STATUS, "front_left_window"],
+      [sc.WINDOW_FRONT_RIGHT_STATUS, "front_right_window"],
+      [sc.WINDOW_REAR_LEFT_STATUS, "rear_left_window"],
+      [sc.WINDOW_REAR_RIGHT_STATUS, "rear_right_window"],
+      [sc.WINDOW_SUNROOF_STATUS, "sunroof"],
     ]);
 
     const locks = this.extractBinaryMap(status, [
-      [sc.LOCK_FRONT_LEFT_STATUS, 'front_left_lock'],
-      [sc.LOCK_FRONT_RIGHT_STATUS, 'front_right_lock'],
-      [sc.LOCK_REAR_LEFT_STATUS, 'rear_left_lock'],
-      [sc.LOCK_REAR_RIGHT_STATUS, 'rear_right_lock'],
-      [sc.LOCK_BOOT_STATUS, 'boot_lock'],
+      [sc.LOCK_FRONT_LEFT_STATUS, "front_left_lock"],
+      [sc.LOCK_FRONT_RIGHT_STATUS, "front_right_lock"],
+      [sc.LOCK_REAR_LEFT_STATUS, "rear_left_lock"],
+      [sc.LOCK_REAR_RIGHT_STATUS, "rear_right_lock"],
+      [sc.LOCK_BOOT_STATUS, "boot_lock"],
     ]);
 
     const odometerNum = toFiniteNumber(firstValid(status[sc.ODOMETER]));
@@ -1289,7 +1296,7 @@ export class SubaruClient {
 
     const evPlugRaw = firstValid(status[sc.EV_IS_PLUGGED_IN]);
     const evPlugState =
-      typeof evPlugRaw === 'boolean' || typeof evPlugRaw === 'string' ? evPlugRaw : null;
+      typeof evPlugRaw === "boolean" || typeof evPlugRaw === "string" ? evPlugRaw : null;
 
     const evChargerRaw = firstValid(status[sc.EV_CHARGER_STATE_TYPE]);
     const vehicleStateRaw = firstValid(status[sc.VEHICLE_STATE]);
@@ -1336,7 +1343,7 @@ export class SubaruClient {
     }
 
     const info = await ctrl.getData(upper);
-    let presets: string[] = [];
+    let presets: Array<string> = [];
     if (ctrl.getResStatus(upper) || ctrl.getEvStatus(upper)) {
       try {
         presets = await ctrl.listClimatePresetNames(upper);
@@ -1351,7 +1358,7 @@ export class SubaruClient {
   public async executeCommand(
     vin: string,
     command: SubaruRemoteCommand,
-    args: Record<string, unknown> = {},
+    args: SubaruCommandArgs = {},
   ): Promise<boolean> {
     const ctrl = this.ensureReady();
     const upper = vin.toUpperCase();
@@ -1359,17 +1366,17 @@ export class SubaruClient {
 
     try {
       if (ctrl.invalidPinEntered()) {
-        const newPin = toScalarString(args.pin) ?? this.config.pin ?? '';
+        const newPin = toScalarString(args.pin) ?? this.config.pin ?? "";
         if (newPin) {
           ctrl.updateSavedPin(newPin);
         }
       }
 
       switch (command) {
-        case 'lock':
+        case "lock":
           return await ctrl.lock(upper);
-        case 'unlock': {
-          const doorMode = (toScalarString(args.door) ?? 'ALL_DOORS').toUpperCase();
+        case "unlock": {
+          const doorMode = (toScalarString(args.door) ?? "ALL_DOORS").toUpperCase();
           const doorMap: Record<string, string> = {
             ALL_DOORS: sc.ALL_DOORS,
             DRIVERS_DOOR: sc.DRIVERS_DOOR,
@@ -1378,8 +1385,8 @@ export class SubaruClient {
           const targetDoor = doorMap[doorMode] ?? sc.ALL_DOORS;
           return await ctrl.unlock(upper, targetDoor);
         }
-        case 'remote_start': {
-          const presetReq = (toScalarString(args.preset) ?? 'Full Heat').trim();
+        case "remote_start": {
+          const presetReq = (toScalarString(args.preset) ?? "Full Heat").trim();
           const available = await this.callWithReconnectRetry(() =>
             ctrl.listClimatePresetNames(upper),
           );
@@ -1387,26 +1394,26 @@ export class SubaruClient {
             available.find((p) => p.toLowerCase() === presetReq.toLowerCase()) ?? presetReq;
           return await ctrl.remoteStart(upper, canonical);
         }
-        case 'remote_stop':
+        case "remote_stop":
           return await ctrl.remoteStop(upper);
-        case 'horn':
+        case "horn":
           return await ctrl.horn(upper);
-        case 'horn_stop':
+        case "horn_stop":
           return await ctrl.hornStop(upper);
-        case 'lights':
+        case "lights":
           return await ctrl.lights(upper);
-        case 'lights_stop':
+        case "lights_stop":
           return await ctrl.lightsStop(upper);
-        case 'charge_start':
+        case "charge_start":
           return await ctrl.chargeStart(upper);
-        case 'update': {
+        case "update": {
           const ok = await ctrl.update(upper, true);
           if (ok) {
             await this.callWithReconnectRetry(() => ctrl.fetch(upper, true));
           }
           return ok;
         }
-        case 'fetch':
+        case "fetch":
           return await this.callWithReconnectRetry(() => ctrl.fetch(upper, true));
         default:
           throw new SubaruException(`Unsupported command: ${String(command)}`);
