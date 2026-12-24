@@ -2,6 +2,17 @@
 
 All notable changes to **Homebridge SubaruLink** are documented here.
 
+## [2.0.1-beta.1] - 2026-12-23
+
+Pre-release tracking upstream `G-Two/subarulink` `v0.7.22rc2`.
+
+### Changes
+
+- **HTTP 401 session recovery:** Clear cached session cookies on HTTP 401 from any MySubaru endpoint (including `selectVehicle` and final failures) so the next request re-authenticates immediately instead of reusing a stale session. Read-only queries (`vehicleStatus`, `condition`, climate presets, and remote-service status polling) retry once after re-authenticating; mutating remote commands fail fast without re-POSTing.
+- **Multi-vehicle serialization:** Consolidated per-vehicle and session locks into a single `apiLock` held through remote command polling (`withVehicleContext`) to prevent concurrent operations for different vehicles from switching server-side vehicle context mid-command (`VEHICLESETUPERROR`).
+- **`IGNITION_ON` vehicle state normalization:** Updated `sc.IGNITION_ON` to `'IGNITION_ON'` and normalized legacy `'IGN-ON'` responses to `'IGNITION_ON'` (preserving `sc.IGNITION_ON_LEGACY`).
+- **Fuel remaining from `vehicleStatus.json`:** Read `remainingFuelPercent` from the more reliable `vehicleStatus.json` endpoint instead of `condition/execute.json` (also enabling fuel readings on Safety-only plans).
+
 ## [2.0.0] - 2026-12-12
 
 ### Highlights

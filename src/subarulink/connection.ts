@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Managed HTTPS session for the MySubaru Connected Services mobile app API,
- * ported from G-Two/subarulink v0.7.21 (`subarulink/connection.py`).
+ * ported from G-Two/subarulink v0.7.22rc2 (`subarulink/connection.py`).
  *
  * Original Python library: https://github.com/G-Two/subarulink
  */
@@ -27,6 +27,7 @@ import {
 import { stripHtmlMarkup, toScalarString } from '../settings';
 import { CookieJar, isRecord } from './cookieJar';
 import {
+  HttpUnauthorizedError,
   IncompleteCredentials,
   InvalidCredentials,
   SubaruException,
@@ -337,10 +338,10 @@ export class Connection {
           }
         }
       } catch (err) {
-        if (
-          err instanceof SubaruException &&
-          (err.message.includes('HTTP 401') || err.message.includes('HTTP 403'))
-        ) {
+        if (err instanceof HttpUnauthorizedError) {
+          this.logger?.info('HTTP 401 received validating session, re-authenticating');
+          this.resetSession();
+        } else if (err instanceof SubaruException && err.message.includes('HTTP 403')) {
           this.resetSession();
         } else {
           throw err;
@@ -385,7 +386,14 @@ export class Connection {
     if (!this.authenticated) {
       return {};
     }
-    return this.open(url, { method: 'GET', headers: this.baseHeaders, params });
+    try {
+      return await this.open(url, { method: 'GET', headers: this.baseHeaders, params });
+    } catch (err) {
+      if (err instanceof HttpUnauthorizedError) {
+        this.handleUnauthorized(url);
+      }
+      throw err;
+    }
   }
 
   public async post(
@@ -396,7 +404,19 @@ export class Connection {
     if (!this.authenticated) {
       return {};
     }
-    return this.open(url, { method: 'POST', headers: this.baseHeaders, params, jsonData });
+    try {
+      return await this.open(url, { method: 'POST', headers: this.baseHeaders, params, jsonData });
+    } catch (err) {
+      if (err instanceof HttpUnauthorizedError) {
+        this.handleUnauthorized(url);
+      }
+      throw err;
+    }
+  }
+
+  private handleUnauthorized(url: string): void {
+    this.logger?.warn(`HTTP 401 received from ${url}, clearing session`);
+    this.resetSession();
   }
 
   private async authenticate(vin?: string): Promise<boolean> {
@@ -731,6 +751,13 @@ export class Connection {
 
           if (shouldRetry404) {
             continue;
+          }
+
+          if (resp.status === 401) {
+            const safeMsg = sanitizeResponseText(rawText);
+            throw new HttpUnauthorizedError(
+              `HTTP ${resp.status}${safeMsg ? `: ${safeMsg}` : ''} [${currentUrl.pathname}]`,
+            );
           }
 
           if (resp.status > 299) {

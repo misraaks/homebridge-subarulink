@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Exceptions for the TypeScript port of G-Two/subarulink (v0.7.21).
+ * Exceptions for the TypeScript port of G-Two/subarulink (v0.7.22rc2).
  *
  * Original Python library: https://github.com/G-Two/subarulink
  */
@@ -26,3 +26,6 @@ export class VehicleNotSupported extends SubaruException {}
 export class RemoteServiceFailure extends SubaruException {}
 
 export class TwoFactorAcceptedPendingPropagation extends SubaruException {}
+
+/** HTTP 401 received from the Subaru API (lets Connection and Controller detect expired sessions cleanly). */
+export class HttpUnauthorizedError extends SubaruException {}

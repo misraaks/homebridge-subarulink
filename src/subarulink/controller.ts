@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Managed MySubaru vehicle controller ported from G-Two/subarulink v0.7.21
+ * Managed MySubaru vehicle controller ported from G-Two/subarulink v0.7.22rc2
  * (`subarulink/controller.py`), scoped to the Homebridge-used surface.
  *
  * Original Python library: https://github.com/G-Two/subarulink
@@ -20,6 +20,7 @@ import {
 } from './connection';
 import * as sc from './const';
 import {
+  HttpUnauthorizedError,
   InvalidCredentials,
   InvalidPIN,
   PINLockoutProtect,
@@ -29,7 +30,7 @@ import {
 } from './exceptions';
 import { AsyncMutex } from './mutex';
 
-export const SUBARULINK_PORT_VERSION = '0.7.21';
+export const SUBARULINK_PORT_VERSION = '0.7.22rc2';
 
 export interface RawApiDataBucket {
   switchVehicle?: Record<string, unknown>;
@@ -120,9 +121,8 @@ export class Controller {
   private readonly updateInterval: number;
   private readonly fetchInterval: number;
   private readonly vehicles = new Map<string, VehicleInfo>();
-  private readonly vehicleLocks = new Map<string, AsyncMutex>();
   private readonly controllerLock = new AsyncMutex();
-  private readonly sessionLock = new AsyncMutex();
+  private readonly apiLock = new AsyncMutex();
   private readonly rawApiData = new Map<string, RawApiDataBucket>();
   private pin: string;
   private pinLockout = false;
@@ -185,7 +185,7 @@ export class Controller {
   }
 
   public async resetSessionIfEpoch(expectedEpoch?: number): Promise<void> {
-    await this.sessionLock.runExclusive(async () => {
+    await this.apiLock.runExclusive(async () => {
       if (expectedEpoch === undefined || this.connection.getSessionEpoch() === expectedEpoch) {
         this.connection.resetSession();
       }
@@ -205,16 +205,6 @@ export class Controller {
     return vehicle;
   }
 
-  private getVehicleLock(vin: string): AsyncMutex {
-    const upper = vin.toUpperCase();
-    let lock = this.vehicleLocks.get(upper);
-    if (!lock) {
-      lock = new AsyncMutex();
-      this.vehicleLocks.set(upper, lock);
-    }
-    return lock;
-  }
-
   private effectiveApiGen(vin: string): string {
     const gen = this.getApiGen(vin);
     if (gen === api.API_FEATURE_G3_TELEMATICS || gen === api.API_FEATURE_G4_TELEMATICS) {
@@ -231,6 +221,7 @@ export class Controller {
     return this.getVehicle(vin).model_name;
   }
 
+  /** Returns whether the specified VIN is a PHEV (checks the PHEV feature flag; does not detect BEVs). */
   public getEvStatus(vin: string): boolean {
     return this.getVehicle(vin).vehicle_features.includes(api.API_FEATURE_PHEV);
   }
@@ -273,6 +264,7 @@ export class Controller {
     return this.getVehicle(vin).vehicle_features.includes(api.API_FEATURE_TPMS);
   }
 
+  /** Returns whether the specified VIN has an active MySubaru Safety (Companion) service plan. */
   public getSafetyStatus(vin: string): boolean {
     const vehicle = this.getVehicle(vin);
     return (
@@ -478,12 +470,19 @@ export class Controller {
     let triesLeft = 2;
     while (triesLeft > 0) {
       let retryAfterReset = false;
-      jsResp = await this.sessionLock.runExclusive(async () => {
+      jsResp = await this.withVehicleContext(upper, async () => {
         try {
-          await this.connection.validateSession(upper);
           return await this.post(api.API_G2_SAVE_RES_QUICK_START_SETTINGS, presetData);
         } catch (err) {
-          if (this.isHttpStatusError(err, [401, 403]) && triesLeft > 1) {
+          if (err instanceof HttpUnauthorizedError) {
+            // Session already cleared by Connection.post(); retry once.
+            if (triesLeft > 1) {
+              retryAfterReset = true;
+              return null;
+            }
+            throw err;
+          }
+          if (this.isHttpStatusError(err, [403]) && triesLeft > 1) {
             this.connection.resetSession();
             retryAfterReset = true;
             return null;
@@ -525,6 +524,17 @@ export class Controller {
       return true;
     }
     return false;
+  }
+
+  /**
+   * Selects `vin` on the server and holds `apiLock` until `fn` completes.
+   * Not reentrant: do not nest or call another method that acquires `apiLock` inside `fn`.
+   */
+  private async withVehicleContext<T>(vin: string, fn: () => Promise<T>): Promise<T> {
+    return this.apiLock.runExclusive(async () => {
+      await this.connection.validateSession(vin);
+      return fn();
+    });
   }
 
   private async get(
@@ -585,10 +595,6 @@ export class Controller {
     if (!vin) {
       return;
     }
-    // Preserve any existing per-VIN AsyncMutex so repeated connect() never races active commands
-    if (!this.vehicleLocks.has(vin)) {
-      this.vehicleLocks.set(vin, new AsyncMutex());
-    }
     const existingRaw = this.rawApiData.get(vin) ?? {};
     existingRaw.switchVehicle = vehicle;
     this.rawApiData.set(vin, existingRaw);
@@ -616,42 +622,47 @@ export class Controller {
 
   private async remoteQuery(vin: string, cmd: string): Promise<SubaruApiResponse> {
     const upper = vin.toUpperCase();
-    return this.getVehicleLock(upper).runExclusive(async () => {
-      let triesLeft = 2;
-      let jsResp: SubaruApiResponse | null = null;
-      while (triesLeft > 0) {
-        let retryAfterReset = false;
-        jsResp = await this.sessionLock.runExclusive(async () => {
-          try {
-            await this.connection.validateSession(upper);
-            const apiGen = this.effectiveApiGen(upper);
-            return await this.get(cmd.replace('api_gen', apiGen));
-          } catch (err) {
-            if (this.isHttpStatusError(err, [401, 403]) && triesLeft > 1) {
-              this.connection.resetSession();
+    let triesLeft = 2;
+    let jsResp: SubaruApiResponse | null = null;
+    while (triesLeft > 0) {
+      let retryAfterReset = false;
+      jsResp = await this.withVehicleContext(upper, async () => {
+        try {
+          const apiGen = this.effectiveApiGen(upper);
+          return await this.get(cmd.replace('api_gen', apiGen));
+        } catch (err) {
+          if (err instanceof HttpUnauthorizedError) {
+            // Session already cleared by Connection.get(); validateSession() re-authenticates on retry.
+            if (triesLeft > 1) {
               retryAfterReset = true;
               return null;
             }
             throw err;
           }
-        });
-        if (retryAfterReset) {
-          triesLeft--;
-          continue;
+          if (this.isHttpStatusError(err, [403]) && triesLeft > 1) {
+            this.connection.resetSession();
+            retryAfterReset = true;
+            return null;
+          }
+          throw err;
         }
-        if (jsResp?.success) {
-          return jsResp;
-        }
-        if (this.isSessionRetryError(jsResp?.errorCode)) {
-          triesLeft--;
-        } else {
-          triesLeft = 0;
-        }
+      });
+      if (retryAfterReset) {
+        triesLeft--;
+        continue;
       }
-      throw new SubaruException(
-        `Remote query failed (${toScalarString(jsResp?.errorCode) ?? 'unknown'})`,
-      );
-    });
+      if (jsResp?.success) {
+        return jsResp;
+      }
+      if (this.isSessionRetryError(jsResp?.errorCode)) {
+        triesLeft--;
+      } else {
+        triesLeft = 0;
+      }
+    }
+    throw new SubaruException(
+      `Remote query failed (${toScalarString(jsResp?.errorCode) ?? 'unknown'})`,
+    );
   }
 
   private async remoteCommand(
@@ -669,7 +680,8 @@ export class Controller {
         );
       }
       attempts++;
-      const [tryAgain, success, jsResp] = await this.getVehicleLock(upper).runExclusive(() =>
+      // Held through polling: the status endpoint may depend on the selected vehicle.
+      const [tryAgain, success, jsResp] = await this.withVehicleContext(upper, () =>
         this.executeRemoteCommand(upper, cmd, data, pollUrl),
       );
       if (success) {
@@ -682,6 +694,7 @@ export class Controller {
     throw new SubaruException('Unexpected error received from Subaru API during remote command');
   }
 
+  /** Must be called while holding `apiLock` with `vin` selected via `withVehicleContext`. */
   private async executeRemoteCommand(
     vin: string,
     cmd: string,
@@ -696,21 +709,8 @@ export class Controller {
       ...data,
     };
 
-    const jsResp = await this.sessionLock.runExclusive(async () => {
-      try {
-        await this.connection.validateSession(vin);
-        return await this.post(cmd.replace('api_gen', apiGen), formData);
-      } catch (err) {
-        if (this.isHttpStatusError(err, [401, 403])) {
-          this.connection.resetSession();
-          return null;
-        }
-        throw err;
-      }
-    });
-    if (!jsResp) {
-      return [true, false, {}];
-    }
+    // Do not retry mutating remote commands on HTTP 401/403; Connection.post() clears the session on 401.
+    const jsResp = await this.post(cmd.replace('api_gen', apiGen), formData);
 
     if (this.isSessionRetryError(jsResp.errorCode)) {
       return [true, false, jsResp];
@@ -753,12 +753,19 @@ export class Controller {
     let jsResp: SubaruApiResponse | null = null;
     while (triesLeft > 0) {
       let retryAfterReset = false;
-      jsResp = await this.sessionLock.runExclusive(async () => {
+      jsResp = await this.withVehicleContext(vin, async () => {
         try {
-          await this.connection.validateSession(vin);
           return await this.get(api.API_VEHICLE_STATUS);
         } catch (err) {
-          if (this.isHttpStatusError(err, [401, 403]) && triesLeft > 1) {
+          if (err instanceof HttpUnauthorizedError) {
+            // Session already cleared by Connection.get(); validateSession() re-authenticates on retry.
+            if (triesLeft > 1) {
+              retryAfterReset = true;
+              return null;
+            }
+            throw err;
+          }
+          if (this.isHttpStatusError(err, [403]) && triesLeft > 1) {
             this.connection.resetSession();
             retryAfterReset = true;
             return null;
@@ -859,6 +866,7 @@ export class Controller {
     }
   }
 
+  /** Must be called while holding `apiLock` with `vin` selected via `withVehicleContext`. */
   private async waitRequestStatus(
     vin: string,
     reqId: string,
@@ -868,25 +876,34 @@ export class Controller {
     const params = { [api.API_SERVICE_REQ_ID]: reqId };
     let attemptsLeft = attempts;
     let pollIntervalMs = 2_000;
+    let needsValidate = false;
     const apiGen = this.effectiveApiGen(vin);
 
     while (attemptsLeft > 0) {
       let resetAndRetry = false;
       let jsResp: SubaruApiResponse | null = null;
       try {
-        jsResp = await this.sessionLock.runExclusive(async () => {
-          try {
-            await this.connection.validateSession(vin);
-            return await this.get(pollUrl.replace('api_gen', apiGen), params);
-          } catch (err) {
-            if (this.isHttpStatusError(err, [401, 403])) {
-              this.connection.resetSession();
-              resetAndRetry = true;
-              return null;
-            }
+        if (needsValidate || this.connection.getSessionAge() > api.API_MAX_SESSION_AGE_MINS) {
+          await this.connection.validateSession(vin);
+          needsValidate = false;
+        }
+        try {
+          jsResp = await this.get(pollUrl.replace('api_gen', apiGen), params);
+        } catch (err) {
+          if (err instanceof HttpUnauthorizedError) {
+            // Session already cleared by Connection.get(); re-validate on next poll attempt.
+            needsValidate = true;
+            resetAndRetry = true;
+            jsResp = null;
+          } else if (this.isHttpStatusError(err, [403])) {
+            this.connection.resetSession();
+            needsValidate = true;
+            resetAndRetry = true;
+            jsResp = null;
+          } else {
             throw err;
           }
-        });
+        }
       } catch (err) {
         if (isAbortError(err)) {
           throw err;
@@ -910,6 +927,7 @@ export class Controller {
       if (jsResp.errorCode) {
         const error = toScalarString(jsResp.errorCode) || 'unknown';
         if (this.isSessionRetryError(error)) {
+          needsValidate = true;
           attemptsLeft--;
           await this.sleepImpl(pollIntervalMs, this.signal);
           continue;
@@ -971,9 +989,8 @@ export class Controller {
 
     while (triesLeft > 0) {
       let retryAfterReset = false;
-      const [sResp, uResp] = await this.sessionLock.runExclusive(async () => {
+      const [sResp, uResp] = await this.withVehicleContext(upper, async () => {
         try {
-          await this.connection.validateSession(upper);
           const s = await this.get(api.API_G2_FETCH_RES_SUBARU_PRESETS);
           if (!s.success) {
             return [s, { success: false }] as const;
@@ -981,7 +998,15 @@ export class Controller {
           const u = await this.get(api.API_G2_FETCH_RES_USER_PRESETS);
           return [s, u] as const;
         } catch (err) {
-          if (this.isHttpStatusError(err, [401, 403]) && triesLeft > 1) {
+          if (err instanceof HttpUnauthorizedError) {
+            // Session already cleared by Connection.get(); validateSession() re-authenticates on retry.
+            if (triesLeft > 1) {
+              retryAfterReset = true;
+              return [null, null] as const;
+            }
+            throw err;
+          }
+          if (this.isHttpStatusError(err, [403]) && triesLeft > 1) {
             this.connection.resetSession();
             retryAfterReset = true;
             return [null, null] as const;
@@ -1125,7 +1150,18 @@ export class Controller {
     const dte = data[api.API_DIST_TO_EMPTY];
     status[sc.DIST_TO_EMPTY] = isBadSensorValue(dte) ? (oldStatus[sc.DIST_TO_EMPTY] ?? null) : dte;
 
-    status[sc.VEHICLE_STATE] = data[api.API_VEHICLE_STATE] || oldStatus[sc.VEHICLE_STATE] || null;
+    const rawVehicleState = data[api.API_VEHICLE_STATE];
+    const normalizedVehicleState =
+      rawVehicleState === sc.IGNITION_ON_LEGACY ? sc.IGNITION_ON : rawVehicleState;
+    status[sc.VEHICLE_STATE] = normalizedVehicleState || oldStatus[sc.VEHICLE_STATE] || null;
+
+    // Only some (probably G3) vehicles properly report fuel remaining; 0 is a valid value
+    if (
+      data[api.API_REMAINING_FUEL_PERCENT] !== null &&
+      data[api.API_REMAINING_FUEL_PERCENT] !== undefined
+    ) {
+      status[sc.REMAINING_FUEL_PERCENT] = data[api.API_REMAINING_FUEL_PERCENT];
+    }
 
     if (this.hasTpms(vin)) {
       const round1 = (rawVal: unknown, prev: unknown): number | null => {
@@ -1195,13 +1231,6 @@ export class Controller {
     const parsedTs = parseSubaruTimestamp(data[api.API_LAST_UPDATED_DATE]);
     if (parsedTs) {
       keepData[sc.TIMESTAMP] = parsedTs;
-    }
-
-    if (
-      data[api.API_REMAINING_FUEL_PERCENT] !== null &&
-      data[api.API_REMAINING_FUEL_PERCENT] !== undefined
-    ) {
-      keepData[sc.REMAINING_FUEL_PERCENT] = data[api.API_REMAINING_FUEL_PERCENT];
     }
 
     if (Controller.checkPowerWindows(features, data)) {

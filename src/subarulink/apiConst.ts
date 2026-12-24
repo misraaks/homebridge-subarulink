@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * MySubaru Connected Services HTTP API constants ported from
- * G-Two/subarulink v0.7.21 (`subarulink/_subaru_api/const.py`).
+ * G-Two/subarulink v0.7.22rc2 (`subarulink/_subaru_api/const.py`).
  *
  * Original Python library: https://github.com/G-Two/subarulink
  */
@@ -60,6 +60,7 @@ export const API_EV_CHARGE_NOW = '/service/g2/phevChargeNow/execute.json';
 // vehicleStatus.json fields
 export const API_AVG_FUEL_CONSUMPTION = 'avgFuelConsumptionMpg';
 export const API_DIST_TO_EMPTY = 'distanceToEmptyFuelMiles10s';
+export const API_REMAINING_FUEL_PERCENT = 'remainingFuelPercent';
 export const API_TIMESTAMP = 'eventDateStr';
 export const API_LATITUDE = 'latitude';
 export const API_LONGITUDE = 'longitude';
@@ -82,7 +83,6 @@ export const API_EV_DISTANCE_TO_EMPTY = 'evDistanceToEmpty';
 export const API_EV_IS_PLUGGED_IN = 'evIsPluggedIn';
 export const API_EV_STATE_OF_CHARGE_PERCENT = 'evStateOfChargePercent';
 export const API_EV_TIME_TO_FULLY_CHARGED = 'evTimeToFullyCharged';
-export const API_REMAINING_FUEL_PERCENT = 'remainingFuelPercent';
 export const API_LAST_UPDATED_DATE = 'lastUpdatedTime';
 export const API_LOCK_BOOT_STATUS = 'doorBootLockStatus';
 export const API_LOCK_FRONT_LEFT_STATUS = 'doorFrontLeftLockStatus';
