@@ -65,27 +65,7 @@ jobs:
 
       - name: Verify built package & JSON manifests
         if: matrix.node-version == '24.x'
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const { execSync } = require("node:child_process");
-            JSON.parse(fs.readFileSync("package.json", "utf8"));
-            JSON.parse(fs.readFileSync("config.schema.json", "utf8"));
-            if (!fs.existsSync("dist/index.js") || !fs.existsSync("dist/index.d.ts")) {
-              throw new Error("Missing compiled dist/index.js or dist/index.d.ts");
-            }
-            const packInfo = JSON.parse(execSync("pnpm pack --dry-run --json --ignore-scripts", { encoding: "utf8" }));
-            const packEntry = Array.isArray(packInfo) ? packInfo[0] : packInfo;
-            const files = new Set(packEntry.files.map((f) => f.path));
-            for (const req of ["dist/index.js", "dist/commandQueue.js", "dist/intentRunner.js", "dist/subaruClient.js", "dist/subarulink/index.js", "config.schema.json", "NOTICE"]) {
-              if (!files.has(req)) throw new Error(`Missing required file in npm tarball: ${req}`);
-            }
-            for (const f of files) {
-              if (f.endsWith(".map") || f.endsWith(".py") || f.endsWith(".pyc") || f.startsWith(".")) {
-                throw new Error(`Unexpected artifact in npm tarball: ${f}`);
-              }
-            }
-          '
+        run: pnpm run verify:pack
 
       - name: Run smoke & integration test suite
         run: pnpm test

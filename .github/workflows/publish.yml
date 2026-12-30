@@ -58,20 +58,23 @@ jobs:
             IS_PRERELEASE="false"
           fi
 
-          echo "version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "dist_tag=${DIST_TAG}" >> "$GITHUB_OUTPUT"
-          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=${PKG_VERSION}"
+            echo "tag=${TAG}"
+            echo "dist_tag=${DIST_TAG}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+          } >> "$GITHUB_OUTPUT"
 
-          HTTP_STATUS=$(node -e '
-            const pkg = process.argv[1];
-            const ver = process.argv[2];
+          HTTP_STATUS=$(node - "$PKG_NAME" "$PKG_VERSION" <<'EOF'
+            const pkg = process.argv[2];
+            const ver = process.argv[3];
             const encodedPkg = encodeURIComponent(pkg).replace(/^%40/, "@");
             const url = `https://registry.npmjs.org/${encodedPkg}/${encodeURIComponent(ver)}`;
             fetch(url, { headers: { accept: "application/json" } })
               .then((res) => { process.stdout.write(String(res.status)); })
               .catch((err) => { console.error(err); process.exit(1); });
-          ' "$PKG_NAME" "$PKG_VERSION")
+          EOF
+          )
 
           if [ "$HTTP_STATUS" = "200" ]; then
             echo "${PKG_NAME}@${PKG_VERSION} is already published on npm; skipping publish."
@@ -116,44 +119,8 @@ jobs:
           cache: true
           require-lockfile: true
 
-      - name: Check formatting with Oxfmt
-        run: pnpm run fmt:check
-
-      - name: Typecheck TypeScript
-        run: pnpm run typecheck
-
-      - name: Lint with Oxlint
-        run: pnpm run lint
-
-      - name: Check unused code and dependencies with Knip
-        run: pnpm run knip
-
-      - name: Build TypeScript
-        run: pnpm run build
-
-      - name: Run smoke & integration test suite
-        run: pnpm test
-
-      - name: Verify built package contents
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const { execSync } = require("node:child_process");
-            if (!fs.existsSync("dist/index.js") || !fs.existsSync("dist/index.d.ts")) {
-              throw new Error("Missing compiled dist/index.js or dist/index.d.ts");
-            }
-            const packInfo = JSON.parse(execSync("pnpm pack --dry-run --json --ignore-scripts", { encoding: "utf8" }));
-            const packEntry = Array.isArray(packInfo) ? packInfo[0] : packInfo;
-            const files = new Set(packEntry.files.map((f) => f.path));
-            for (const req of ["dist/index.js", "dist/commandQueue.js", "dist/intentRunner.js", "dist/subaruClient.js", "dist/subarulink/index.js", "config.schema.json", "NOTICE"]) {
-              if (!files.has(req)) throw new Error(`Missing required file in npm tarball: ${req}`);
-            }
-            for (const f of files) {
-              if (f.endsWith(".map") || f.endsWith(".py") || f.endsWith(".pyc") || f.startsWith(".")) {
-                throw new Error(`Unexpected artifact in npm tarball: ${f}`);
-              }
-            }
-          '
+      - name: Validate, build, and test package
+        run: pnpm run validate
 
       - name: Publish to npm with provenance
         env:
@@ -177,10 +144,10 @@ jobs:
             fi
             NOTES_FILE="$(mktemp)"
             trap 'rm -f "$NOTES_FILE"' EXIT
-            HAS_CHANGELOG_NOTES=$(node -e '
+            HAS_CHANGELOG_NOTES=$(node - "$PKG_VERSION" "$NOTES_FILE" <<'EOF'
               const fs = require("node:fs");
-              const version = process.argv[1];
-              const outFile = process.argv[2];
+              const version = process.argv[2];
+              const outFile = process.argv[3];
               if (!fs.existsSync("CHANGELOG.md")) {
                 process.stdout.write("false");
                 process.exit(0);
@@ -205,7 +172,8 @@ jobs:
               }
               fs.writeFileSync(outFile, `${trimmed}\n`, "utf8");
               process.stdout.write("true");
-            ' "$PKG_VERSION" "$NOTES_FILE")
+          EOF
+            )
 
             if [ "$HAS_CHANGELOG_NOTES" = "true" ]; then
               gh release create "$TAG" \
