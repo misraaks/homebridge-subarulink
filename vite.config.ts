@@ -37,12 +37,6 @@ export default defineConfig({
     },
     overrides: [
       {
-        files: ["src/**/*.ts"],
-        rules: {
-          "typescript/no-require-imports": "error",
-        },
-      },
-      {
         files: ["src/subarulink/controller.ts"],
         rules: {
           "import/no-namespace": "off",
