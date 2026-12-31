@@ -85,7 +85,7 @@ function ask(question) {
 
 async function main() {
   if (!fs.existsSync(DIST_CLIENT_PATH)) {
-    console.error("Missing compiled dist/subaruClient.js. Run `pnpm run build` first.");
+    console.error("Missing compiled dist/subaruClient.js. Run `vp run build` first.");
     process.exitCode = 1;
     rl.close();
     return;

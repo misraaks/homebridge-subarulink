@@ -105,22 +105,20 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Setup Node.js
+      - name: Setup Node.js for npm OIDC publishing
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.x"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
 
-      - name: Set up pnpm and install dependencies
-        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+      - name: Set up Vite+ and install dependencies
+        uses: misraaks/github-workflows/actions/setup-vp@main
         with:
-          node-version-file: false
-          cache: true
-          require-lockfile: true
+          node-version: "24.x"
 
       - name: Validate, build, and test package
-        run: pnpm run validate
+        run: vp run validate
 
       - name: Publish to npm with provenance
         env:

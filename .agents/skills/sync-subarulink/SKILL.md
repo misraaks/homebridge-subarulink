@@ -37,7 +37,7 @@ Update these files together on a new branch off `main` (never push directly to `
 
 - **`src/subarulink/`**: Port changes and update `SUBARULINK_PORT_VERSION` in `src/subarulink/controller.ts` plus port-version header comments in modified `src/subarulink/*.ts` files.
 - **`NOTICE`**: Update the `G-Two/subarulink (v...)` attribution line to match `SUBARULINK_PORT_VERSION`.
-- **`scripts/smoke-test.mjs`**: Add offline unit/integration coverage for every backported behavior.
+- **`tests/`**: Add offline unit/integration coverage for every backported behavior.
 - **`package.json` & `CHANGELOG.md` (release-channel rule)**:
   - **Upstream pre-release (e.g., `v0.7.22rc2`):** Track the exact pre-release string in `SUBARULINK_PORT_VERSION` (`'0.7.22rc2'`) and cut a beta release in `package.json` (`X.Y.Z-beta.N`, e.g., `2.0.1-beta.1`) with a matching `## [X.Y.Z-beta.N]` section in `CHANGELOG.md`. Merging to `main` triggers `.github/workflows/publish.yml` to publish to npm `--tag beta` and create a GitHub `--prerelease`.
   - **Upstream full release (e.g., `v0.7.22`):** Update `SUBARULINK_PORT_VERSION` to the stable tag (`'0.7.22'`) and promote `package.json` to the full `X.Y.Z` release with a matching `## [X.Y.Z]` section in `CHANGELOG.md` (publishes to npm `--tag latest`).
@@ -45,5 +45,5 @@ Update these files together on a new branch off `main` (never push directly to `
 ## 4. Verify Before Opening a PR
 
 ```bash
-pnpm run fmt:check && pnpm run typecheck && pnpm run lint && pnpm run build && pnpm test
+vp run validate
 ```

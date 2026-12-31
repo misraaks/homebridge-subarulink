@@ -313,6 +313,8 @@ function isTransientAuthOrGatewayError(err: unknown): boolean {
  * Stores all persistent state strictly inside `<storagePath>/subarulink/`.
  */
 export class SubaruClient {
+  private readonly log: Logger;
+  private readonly config: SubaruLinkConfig;
   public readonly subaruStorageDir: string;
   public readonly stateFilePath: string;
   public readonly twoFactorSessionFilePath: string;
@@ -329,11 +331,13 @@ export class SubaruClient {
   private readonly options?: SubaruClientOptions;
 
   constructor(
-    private readonly log: Logger,
-    private readonly config: SubaruLinkConfig,
+    log: Logger,
+    config: SubaruLinkConfig,
     storagePath: string,
     options?: SubaruClientOptions,
   ) {
+    this.log = log;
+    this.config = config;
     this.subaruStorageDir = path.join(storagePath, "subarulink");
     this.stateFilePath = path.join(this.subaruStorageDir, "subarulink.cfg");
     this.twoFactorSessionFilePath = path.join(this.subaruStorageDir, PENDING_2FA_SESSION_FILENAME);

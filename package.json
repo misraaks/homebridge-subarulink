@@ -38,34 +38,30 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
-    "clean": "node -e \"fs.rmSync('./dist', { recursive: true, force: true })\"",
-    "build": "pnpm run clean && tsc",
-    "typecheck": "tsc --noEmit",
-    "lint": "oxlint --type-aware --deny-warnings",
-    "knip": "knip",
-    "fmt": "oxfmt",
-    "fmt:check": "oxfmt --check",
-    "validate": "pnpm run fmt:check && pnpm run typecheck && pnpm run lint && pnpm run knip && pnpm run build && pnpm run verify:pack && pnpm test",
-    "verify:pack": "node scripts/verify-pack.mjs",
-    "prepack": "pnpm run build",
-    "watch": "tsc --watch",
+    "dev": "vp pack --watch",
+    "prepack": "vp run build",
+    "prepare": "vp config",
     "auth": "node scripts/interactive-auth.mjs",
-    "test": "node scripts/smoke-test.mjs",
     "test:2fa-live": "node scripts/test-2fa-live.mjs"
   },
   "devDependencies": {
-    "@cloudflare/oxlint-config": "^0.3.0",
+    "@cloudflare/oxlint-config": "^0.4.0",
     "@types/node": "^26.6.12",
     "homebridge": "^2.6.0",
-    "knip": "^6.57.0",
-    "oxfmt": "^0.83.0",
-    "oxlint": "^1.98.0",
-    "oxlint-tsgolint": "^7.1.2000",
-    "typescript": "^7.1.2"
+    "knip": "^6.59.0",
+    "typescript": "^7.1.2",
+    "vite-plus": "catalog:"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.31.0",
+      "onFail": "download"
+    }
   },
   "engines": {
     "homebridge": "^1.8.0 || ^2.0.0",
     "node": "^22 || ^24 || ^26"
   },
-  "packageManager": "pnpm@12.30.1"
+  "packageManager": "pnpm@12.31.0"
 }

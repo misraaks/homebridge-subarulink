@@ -1,0 +1,24 @@
+name: Update Vite+
+
+on:
+  schedule:
+    - cron: "55 11 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-vite-plus
+  cancel-in-progress: true
+
+jobs:
+  update:
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    uses: misraaks/github-workflows/.github/workflows/vp-update.yml@main
+    with:
+      allow_self_hosted: false
+      trigger_ci_workflow: ci.yml
