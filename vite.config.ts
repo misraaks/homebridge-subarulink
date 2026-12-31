@@ -10,7 +10,7 @@ export default defineConfig({
   pack: {
     entry: ["src/**/*.ts"],
     unbundle: true,
-    format: "cjs",
+    format: "esm",
     fixedExtension: false,
     platform: "node",
     target: "node22",
@@ -49,14 +49,19 @@ export default defineConfig({
         },
       },
       {
-        files: ["scripts/**/*.mjs"],
+        files: ["scripts/**/*.{mjs,ts}"],
         rules: {
           "no-console": "off",
+        },
+      },
+      {
+        files: ["scripts/**/*.mjs"],
+        rules: {
           "typescript/use-unknown-in-catch-callback-variable": "off",
         },
       },
       {
-        files: ["scripts/test-2fa-live.mjs", "tests/**/*.ts"],
+        files: ["tests/**/*.ts"],
         rules: {
           "import/no-dynamic-require": "off",
           "node/no-process-env": "off",
@@ -75,7 +80,7 @@ export default defineConfig({
       knip: { command: "knip" },
       build: { command: "vp pack" },
       "verify:pack": {
-        command: "node scripts/verify-pack.mjs",
+        command: "vpx scripts/verify-pack.ts",
         dependsOn: ["build"],
       },
       test: {

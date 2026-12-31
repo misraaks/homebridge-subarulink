@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Interactive manual verification harness for live MySubaru 2FA registration.
  *
@@ -7,25 +6,36 @@
  * never read or modified.
  *
  * Usage:
- *   pnpm run build
- *   node scripts/test-2fa-live.mjs [--keep-temp]
+ *   vp run test:2fa-live -- [--keep-temp]
+ *   vpx scripts/test-2fa-live.ts [--keep-temp]
  *
  * Dev-only script (excluded from npm package via package.json "files").
  */
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
-const PLUGIN_ROOT = path.resolve(import.meta.dirname, "..");
-const DIST_CLIENT_PATH = path.join(PLUGIN_ROOT, "dist", "subaruClient.js");
+import type { Logger } from "homebridge";
 
-const require = createRequire(import.meta.url);
+import type { DiscoveredVehicle, SubaruLinkConfig } from "../src/settings.ts";
+import { formatLogError } from "../src/settings.ts";
+import { SubaruClient } from "../src/subaruClient.ts";
+import { asRecord, isRecord } from "../src/subarulink/index.ts";
 
-function parseArgs(argv) {
+interface LogEntry {
+  level: string;
+  msg: string;
+}
+
+type CapturingLogger = Logger & {
+  logs: Array<LogEntry>;
+  clear: () => void;
+};
+
+function parseArgs(argv: Array<string>): { keepTemp: boolean } {
   return {
     keepTemp: argv.includes("--keep-temp"),
   };
@@ -37,12 +47,12 @@ function createPromptHelper() {
     output: process.stdout,
   });
 
-  const ask = (question) =>
+  const ask = (question: string): Promise<string> =>
     new Promise((resolve) => {
       rl.question(question, (ans) => resolve(ans.trim()));
     });
 
-  const askSecret = (question) =>
+  const askSecret = (question: string): Promise<string> =>
     new Promise((resolve) => {
       if (!process.stdin.isTTY) {
         rl.question(question, (ans) => resolve(ans.trim()));
@@ -56,7 +66,7 @@ function createPromptHelper() {
       stdin.resume();
 
       let value = "";
-      const onData = (buf) => {
+      const onData = (buf: Buffer) => {
         const str = buf.toString("utf8");
         for (const ch of str) {
           if (ch === "\r" || ch === "\n") {
@@ -88,7 +98,7 @@ function createPromptHelper() {
       stdin.on("data", onData);
     });
 
-  const askYesNo = async (question, defaultYes = false) => {
+  const askYesNo = async (question: string, defaultYes = false): Promise<boolean> => {
     const hint = defaultYes ? "[Y/n]" : "[y/N]";
     const ans = (await ask(`${question} ${hint}: `)).toLowerCase();
     if (!ans) {
@@ -105,11 +115,11 @@ function createPromptHelper() {
   };
 }
 
-function createCapturingLogger() {
-  const logs = [];
+function createCapturingLogger(): CapturingLogger {
+  const logs: Array<LogEntry> = [];
   const emit =
-    (level, prefix) =>
-    (...args) => {
+    (level: string, prefix: string) =>
+    (...args: Array<unknown>) => {
       const msg = args.map(String).join(" ");
       logs.push({ level, msg });
       const tag = `[${level.toUpperCase()}]`;
@@ -121,13 +131,17 @@ function createCapturingLogger() {
         console.log(`  ${prefix}${tag} ${msg}`);
       }
     };
-  const logger = Object.assign(emit("info", ""), {
-    info: emit("info", ""),
+  const infoEmit = emit("info", "");
+  const logger: CapturingLogger = Object.assign(infoEmit, {
+    prefix: "SubaruLink",
+    info: infoEmit,
     warn: emit("warn", ""),
     error: emit("error", ""),
     debug: emit("debug", ""),
-    success: emit("info", ""),
-    log: emit("info", ""),
+    success: infoEmit,
+    log: (_level: unknown, message?: string, ...parameters: Array<unknown>) => {
+      infoEmit(message ?? "", ...parameters);
+    },
     logs,
     clear: () => {
       logs.length = 0;
@@ -136,8 +150,8 @@ function createCapturingLogger() {
   return logger;
 }
 
-function assertNoSecretsInLogs(logs, secrets) {
-  const needles = secrets.filter((s) => typeof s === "string" && s.length >= 4);
+function assertNoSecretsInLogs(logs: Array<LogEntry>, secrets: Array<string>): void {
+  const needles = secrets.filter((s) => s.length >= 4);
   for (const entry of logs) {
     for (const secret of needles) {
       assert.ok(!entry.msg.includes(secret), `Sensitive value leaked in ${entry.level} log line!`);
@@ -145,16 +159,8 @@ function assertNoSecretsInLogs(logs, secrets) {
   }
 }
 
-async function main() {
+async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
-
-  if (!fs.existsSync(DIST_CLIENT_PATH)) {
-    console.error("Missing compiled dist/subaruClient.js. Run `vp run build` first.");
-    process.exitCode = 1;
-    return;
-  }
-
-  const { SubaruClient } = require(DIST_CLIENT_PATH);
   const tmpStorage = fs.mkdtempSync(path.join(os.tmpdir(), "hb-subarulink-live-2fa-"));
   const subaruDir = path.join(tmpStorage, "subarulink");
   const sessionFilePath = path.join(subaruDir, "2fa-session.json");
@@ -186,7 +192,7 @@ async function main() {
   });
 
   const prompt = createPromptHelper();
-  const observedCookieValues = [];
+  const observedCookieValues: Array<string> = [];
 
   try {
     console.log("==================================================================");
@@ -199,7 +205,7 @@ async function main() {
     const password = await prompt.askSecret("MySubaru Password (hidden): ");
     const pin = await prompt.askSecret("MySubaru 4-digit PIN (hidden): ");
     const countryInput = (await prompt.ask("Country (USA or CAN) [USA]: ")).toUpperCase();
-    const country = countryInput === "CAN" ? "CAN" : "USA";
+    const country: SubaruLinkConfig["country"] = countryInput === "CAN" ? "CAN" : "USA";
     const deviceName =
       (await prompt.ask("Throwaway Device Name [homebridge-subarulink-2fa-test]: ")) ||
       "homebridge-subarulink-2fa-test";
@@ -208,7 +214,7 @@ async function main() {
       throw new Error("Username, password, and 4-digit PIN are required.");
     }
 
-    const baseConfig = {
+    const baseConfig: SubaruLinkConfig = {
       platform: "SubaruLink",
       name: "SubaruLink",
       username,
@@ -218,11 +224,14 @@ async function main() {
       deviceName,
     };
 
-    const runClientRestart = async (extraConfig, { discover = false } = {}) => {
+    const runClientRestart = async (
+      extraConfig: Partial<SubaruLinkConfig>,
+      { discover = false } = {},
+    ) => {
       const logger = createCapturingLogger();
       const client = new SubaruClient(logger, { ...baseConfig, ...extraConfig }, tmpStorage);
       let ok = false;
-      let vehicles = [];
+      let vehicles: Array<DiscoveredVehicle> = [];
       try {
         ok = await client.start();
         if (ok && discover) {
@@ -313,16 +322,19 @@ async function main() {
           `Expected 0600 permissions on 2fa-session.json, got ${mode.toString(8)}`,
         );
 
-        const saved = JSON.parse(fs.readFileSync(sessionFilePath, "utf8"));
-        for (const c of saved.cookies || []) {
-          if (c?.value) {
-            observedCookieValues.push(String(c.value));
+        const saved = asRecord(JSON.parse(fs.readFileSync(sessionFilePath, "utf8")));
+        const cookies = Array.isArray(saved.cookies) ? saved.cookies.filter(isRecord) : [];
+        for (const c of cookies) {
+          if (typeof c.value === "string" && c.value.length > 0) {
+            observedCookieValues.push(c.value);
           }
         }
-        const cookieSummary = (saved.cookies || []).map(
-          (c) => `${c.name} (domain=${c.domain}, host_only=${c.host_only}, path=${c.path})`,
+        const cookieSummary = cookies.map(
+          (c) =>
+            `${String(c.name)} (domain=${String(c.domain)}, host_only=${String(c.host_only)}, path=${String(c.path)})`,
         );
-        const ttlSec = Math.round((saved.expires_at || 0) - Date.now() / 1000);
+        const expiresAt = typeof saved.expires_at === "number" ? saved.expires_at : 0;
+        const ttlSec = Math.round(expiresAt - Date.now() / 1000);
         console.log(
           `✓ Persisted 2fa-session.json (0600, TTL ~${ttlSec}s): ${cookieSummary.join("; ")}`,
         );
@@ -395,7 +407,7 @@ async function main() {
     console.log("\n--- Step 4/5: Submit real 6-digit code (simulated Restart #2) ---");
     let verified = false;
     let usedFallback = false;
-    let discoveredVehicles = [];
+    let discoveredVehicles: Array<DiscoveredVehicle> = [];
     let acceptedCode = "";
 
     while (!verified) {
@@ -438,7 +450,7 @@ async function main() {
     );
     console.log(`✓ Discovered ${discoveredVehicles.length} vehicle(s):`);
     for (const v of discoveredVehicles) {
-      const redactedVin = v.vin ? `***${String(v.vin).slice(-4)}` : "unknown";
+      const redactedVin = v.vin ? `***${v.vin.slice(-4)}` : "unknown";
       console.log(
         `  - ${v.name} (${v.model_year} ${v.model_name}, VIN ${redactedVin}, gen=${v.api_gen})`,
       );
@@ -476,8 +488,10 @@ async function main() {
 
     let registeredDeviceId = "(unknown)";
     if (fs.existsSync(stateFilePath)) {
-      const cfg = JSON.parse(fs.readFileSync(stateFilePath, "utf8"));
-      registeredDeviceId = cfg.device_id;
+      const cfg = asRecord(JSON.parse(fs.readFileSync(stateFilePath, "utf8")));
+      if (typeof cfg.device_id === "number" || typeof cfg.device_id === "string") {
+        registeredDeviceId = String(cfg.device_id);
+      }
     }
 
     console.log("\n==================================================================");
@@ -485,8 +499,8 @@ async function main() {
     console.log("==================================================================");
     console.log(`Registered throwaway device: "${deviceName}" (deviceId: ${registeredDeviceId})`);
     console.log("Optional cleanup: remove this test device from MySubaru -> Authorized Devices.");
-  } catch (error) {
-    console.error("\nLive 2FA verification failed:", error.message);
+  } catch (error: unknown) {
+    console.error("\nLive 2FA verification failed:", formatLogError(error));
     process.exitCode = 1;
   } finally {
     prompt.close();
@@ -494,7 +508,7 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error("\nFatal live 2FA error:", error instanceof Error ? error.message : String(error));
+main().catch((error: unknown) => {
+  console.error("\nFatal live 2FA error:", formatLogError(error));
   process.exitCode = 1;
 });

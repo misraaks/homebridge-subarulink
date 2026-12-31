@@ -15,16 +15,11 @@ Thanks for your interest in improving `homebridge-subarulink`! To keep maintenan
 
 ## Local Setup & Testing
 
-Prerequisites: **Node.js 22+** with [Vite+](https://viteplus.dev) (`vp`) or **pnpm**.
+Prerequisites: **Node.js 22+** and [Vite+](https://viteplus.dev) (`vp`).
 
 ```bash
-# With Vite+ (recommended)
 vp install
 vp run validate        # Runs check (fmt/lint/typecheck), knip, build, verify:pack, and offline tests
-
-# Or with pnpm directly (no global vp install required)
-pnpm install
-pnpm exec vp run validate
 ```
 
 ## Submitting a Pull Request
@@ -32,6 +27,6 @@ pnpm exec vp run validate
 1. Fork the repository and create a branch from `main` (e.g., `fix/short-description`).
 2. Keep changes focused—one fix or topic per PR.
 3. Add or update coverage in `tests/` when changing runtime behavior.
-4. Make sure `vp run validate` (or `pnpm exec vp run validate`) passes locally (run `vp check --fix` to auto-format).
+4. Make sure `vp run validate` passes locally (run `vp check --fix` to auto-format).
 5. **Do not bump `"version"` in `package.json`**—releases are cut separately by the maintainer.
 6. Open a PR against `main`. All PRs are squash-merged once CI (Node 22/24/26) and CodeQL checks pass.
