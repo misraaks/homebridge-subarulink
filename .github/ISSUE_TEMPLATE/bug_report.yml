@@ -28,7 +28,7 @@ body:
     id: environment
     attributes:
       label: Homebridge, Node.js & OS Environment
-      placeholder: "e.g. Homebridge v1.8.5 / v2.0, Node v22.14.0, Raspberry Pi OS Bookworm (arm64)"
+      placeholder: "e.g. Homebridge v2.6.0, Node v22.20.0, Raspberry Pi OS Bookworm (arm64)"
     validations:
       required: true
 

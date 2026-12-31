@@ -9,15 +9,12 @@
  */
 
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
 const PLUGIN_ROOT = path.resolve(import.meta.dirname, "..");
 const DIST_CLIENT_PATH = path.join(PLUGIN_ROOT, "dist", "subaruClient.js");
-
-const require = createRequire(import.meta.url);
 
 function resolveStorageDir(argv) {
   const idx = argv.indexOf("--storage-path");
@@ -91,8 +88,8 @@ async function main() {
     return;
   }
 
-  const { SubaruClient } = require("../dist/subaruClient.js");
-  const { formatLogError } = require("../dist/settings.js");
+  const { SubaruClient } = await import("../dist/subaruClient.js");
+  const { formatLogError } = await import("../dist/settings.js");
   let client;
 
   try {

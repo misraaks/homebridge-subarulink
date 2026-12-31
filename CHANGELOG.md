@@ -2,6 +2,13 @@
 
 All notable changes to **Homebridge SubaruLink** are documented here.
 
+## [2.0.1-beta.2] - 2026-12-31
+
+### Changes
+
+- **Native ESM packaging:** Switched the published plugin bundle (`dist/`) and interactive 2FA CLI (`scripts/interactive-auth.mjs`) to native ESM (`"type": "module"`).
+- **Homebridge v2 engine floor:** Tightened `engines.homebridge` to `^2.0.0` (Node.js `^22.20.0 || ^24 || ^26`).
+
 ## [2.0.1-beta.1] - 2026-12-23
 
 Pre-release tracking upstream `G-Two/subarulink` `v0.7.22rc2`.

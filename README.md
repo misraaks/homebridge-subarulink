@@ -70,16 +70,11 @@ MySubaru requires 2FA once to authorize Homebridge as a trusted device.
 
 ## Development
 
-Requires Node.js (`22.x`, `24.x`, or `26.x`) with [Vite+](https://viteplus.dev) (`vp`) or `pnpm`:
+Requires Node.js (`22.x`, `24.x`, or `26.x`) and [Vite+](https://viteplus.dev) (`vp`):
 
 ```bash
-# With Vite+ (recommended)
 vp install
 vp run validate
-
-# Or with pnpm directly (no global vp install required)
-pnpm install
-pnpm exec vp run validate
 ```
 
 ## Credits & Disclaimer

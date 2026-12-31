@@ -47,7 +47,7 @@ release. Add a tool name to select part of the graph. For example, run
 vp check --fix          # Auto-format and auto-fix lint issues
 vp run check            # Format, type-aware Oxlint (--deny-warnings), and typecheck
 vp run knip             # Check unused exports, files, and dependencies
-vp run build            # Build unbundled CJS + .d.ts into dist/ via vp pack
+vp run build            # Build unbundled ESM + .d.ts into dist/ via vp pack
 vp run verify:pack      # Validate manifests and npm tarball contents
 vp run test             # Build + offline Vitest suite (unit, integration & Homebridge CLI)
 vp run validate         # Full local verification (check, knip, build, verify:pack, test)
