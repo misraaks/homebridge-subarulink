@@ -1,6 +1,4 @@
-import { createRequire } from "node:module";
 import os from "node:os";
-import path from "node:path";
 
 import type { API, Logger } from "homebridge";
 
@@ -14,20 +12,19 @@ import { SubaruClient } from "../src/subaruClient";
 import type { SubaruWireRecord } from "../src/subarulink";
 import { asRecord, isRecord } from "../src/subarulink";
 
-const require = createRequire(import.meta.url);
-const hbDistDir = path.dirname(require.resolve("homebridge"));
-
 type HomebridgeApiCtor = new () => API;
 
-function loadHomebridgeApiCtor(): HomebridgeApiCtor {
-  const mod: unknown = require(path.join(hbDistDir, "api.js"));
+async function loadHomebridgeApiCtor(): Promise<HomebridgeApiCtor> {
+  const apiUrl = new URL("./api.js", import.meta.resolve("homebridge")).href;
+  // oxlint-disable-next-line import/no-dynamic-require -- homebridge omits HomebridgeAPI from its package exports map
+  const mod: unknown = await import(apiUrl);
   if (isRecord(mod) && typeof mod.HomebridgeAPI === "function") {
     return mod.HomebridgeAPI;
   }
   throw new Error("Failed to load HomebridgeAPI constructor from homebridge/dist/api.js");
 }
 
-const HomebridgeApiClass = loadHomebridgeApiCtor();
+const HomebridgeApiClass = await loadHomebridgeApiCtor();
 
 export function createHomebridgeApi(): API {
   return new HomebridgeApiClass();

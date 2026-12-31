@@ -63,7 +63,6 @@ export default defineConfig({
       {
         files: ["tests/**/*.ts"],
         rules: {
-          "import/no-dynamic-require": "off",
           "node/no-process-env": "off",
         },
       },

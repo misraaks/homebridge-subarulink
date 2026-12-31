@@ -28,7 +28,7 @@ interface HomebridgePlatformConfig {
   country?: string;
 }
 
-describe("Offline Homebridge Verified Plugin self-check", () => {
+describe("Offline Homebridge Certified Plugin self-check", () => {
   it("satisfies package.json, config.schema.json, and zero .env published-file invariants", () => {
     const pkg = parseJsonObject(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8"));
     const schema = parseJsonObject(
