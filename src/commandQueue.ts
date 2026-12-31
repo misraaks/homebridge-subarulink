@@ -1,3 +1,5 @@
+import { abortableSleep } from "./subarulink/connection";
+
 /**
  * Account-wide priority queue for MySubaru remote commands.
  *
@@ -54,28 +56,8 @@ function createAbortError(reason?: unknown): Error {
   return err;
 }
 
-function defaultAbortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) {
-    return Promise.reject(createAbortError(signal.reason));
-  }
-  if (ms <= 0) {
-    return Promise.resolve();
-  }
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(createAbortError(signal?.reason));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    timer.unref?.();
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
 export class CommandQueue {
+  private readonly options: CommandQueueOptions;
   private waiting: Array<Entry> = [];
   private draining = false;
   private executing = false;
@@ -87,9 +69,10 @@ export class CommandQueue {
   private readonly now: () => number;
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
 
-  constructor(private readonly options: CommandQueueOptions) {
+  constructor(options: CommandQueueOptions) {
+    this.options = options;
     this.now = options.now ?? (() => performance.now());
-    this.sleep = options.sleep ?? defaultAbortableSleep;
+    this.sleep = options.sleep ?? abortableSleep;
   }
 
   /** True while any command is running, waiting, or the queue is pausing between them. */

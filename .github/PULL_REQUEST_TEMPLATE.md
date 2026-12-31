@@ -4,5 +4,5 @@
 
 ## Verification Checklist
 
-- [ ] `pnpm run validate` passes cleanly (`fmt:check`, `typecheck`, `lint`, `knip`, `build`, and `test`)
+- [ ] `vp run validate` passes cleanly (`check`, `knip`, `build`, `verify:pack`, and `test`)
 - [ ] No real MySubaru credentials, PINs, `deviceId`s, or VINs are included in code, tests, or logs

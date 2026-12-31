@@ -60,6 +60,9 @@ const WINDOW_SENSOR_LABELS: Record<string, string> = {
  * can never turn into duplicate commands.
  */
 export class SubaruVehicleAccessory {
+  private readonly platform: SubaruLinkPlatform;
+  private readonly accessory: PlatformAccessory;
+  private readonly vehicle: DiscoveredVehicle;
   private readonly statelessButtons: boolean;
   private lockService?: Service;
   private lockButton?: Service;
@@ -104,10 +107,13 @@ export class SubaruVehicleAccessory {
   private consecutiveRefreshFailures = 0;
 
   constructor(
-    private readonly platform: SubaruLinkPlatform,
-    private readonly accessory: PlatformAccessory,
-    private readonly vehicle: DiscoveredVehicle,
+    platform: SubaruLinkPlatform,
+    accessory: PlatformAccessory,
+    vehicle: DiscoveredVehicle,
   ) {
+    this.platform = platform;
+    this.accessory = accessory;
+    this.vehicle = vehicle;
     const { Service, Characteristic } = this.platform;
     this.statelessButtons = Boolean(this.platform.config.useStatelessButtons);
 

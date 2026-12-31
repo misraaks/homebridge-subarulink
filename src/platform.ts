@@ -30,6 +30,9 @@ export const DEFAULT_COMMAND_GAP_SECONDS = 2;
 export const DEFAULT_COMMAND_BATCH_WINDOW_MS = 500;
 
 export class SubaruLinkPlatform implements DynamicPlatformPlugin {
+  public readonly log: Logger;
+  public readonly config: SubaruLinkConfig;
+  public readonly api: API;
   public readonly Service: typeof Service;
   public readonly Characteristic: typeof Characteristic;
   public readonly accessories: Array<PlatformAccessory> = [];
@@ -44,11 +47,10 @@ export class SubaruLinkPlatform implements DynamicPlatformPlugin {
   private isShuttingDown = false;
   private activeAccessories = new Map<string, SubaruVehicleAccessory>();
 
-  constructor(
-    public readonly log: Logger,
-    public readonly config: SubaruLinkConfig,
-    public readonly api: API,
-  ) {
+  constructor(log: Logger, config: SubaruLinkConfig, api: API) {
+    this.log = log;
+    this.config = config;
+    this.api = api;
     this.Service = this.api.hap.Service;
     this.Characteristic = this.api.hap.Characteristic;
 

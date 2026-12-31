@@ -149,7 +149,7 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
 
   if (!fs.existsSync(DIST_CLIENT_PATH)) {
-    console.error("Missing compiled dist/subaruClient.js. Run `pnpm run build` first.");
+    console.error("Missing compiled dist/subaruClient.js. Run `vp run build` first.");
     process.exitCode = 1;
     return;
   }

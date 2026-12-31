@@ -30,13 +30,15 @@ export interface IntentRunnerOptions<T> {
 }
 
 export class IntentRunner<T> {
+  private readonly options: IntentRunnerOptions<T>;
   private disposed = false;
   private inFlight: { value: T } | null = null;
   private pending: { value: T } | null = null;
   private idle: Promise<void> = Promise.resolve();
   private readonly isSame: (a: T, b: T) => boolean;
 
-  constructor(private readonly options: IntentRunnerOptions<T>) {
+  constructor(options: IntentRunnerOptions<T>) {
+    this.options = options;
     this.isSame = options.isSame ?? ((a, b) => a === b);
   }
 
